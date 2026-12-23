@@ -53,12 +53,14 @@ const shortDoc = (d: string) => {
   return `${(sig ?? "").split("(")[0]}${what ? ` (${(what.split(/[;:(]/)[0] ?? "").trim()})` : ""}`;
 };
 
-const DESCRIPTION = `Runs JS (async function body, \`return\` the result) in ONE call; only the returned value enters your context. DEFAULT for anything needing 2+ steps: several files/searches, loops, filter/group/count, combining git, files and MCP. Use direct tools only for one read, one edit shown as a diff, or one standalone call. Return only the answer, never raw dumps.
-API (all async): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args); mcp.docs(server,"kw") -> tool signatures; scripts.run(name,args); help("kw") -> helper/script signatures; config; args; console.log; sleep; path; require.
+const DESCRIPTION = `MAIN TOOL for finding things out and for multi-step work. Runs a JS async function body; only what you \`return\` enters your context. Every separate tool call re-reads the whole conversation, so plan ahead and put all the steps you can foresee in ONE script: explore + search + read the matches, run a command and filter its output, loop over items, call MCP tools.
+Use direct tools only to edit files, to read one file you need in full, or for one shell command with short output.
+Return just the fields or lines you need. Over ${rt.maxOutput} chars the output is cut and saved to a file.
+API (all async): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); mcp.docs(server,"kw") -> signatures with returned fields, check it when unsure; scripts.run(name,args); help("kw") -> helper/script signatures; config; args; console.log; sleep; path; require.
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
 Repeated action or user asks to save one -> save_script; keep specifics in args/config.`;
 
-const INSTRUCTIONS = `Prefer run_script over chains of separate file, search, shell or MCP tool calls: 2+ steps go in ONE script that returns only the answer. MCP servers reachable through it: ${MCP_LIST}.`;
+const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${MCP_LIST}.`;
 
 const server = new McpServer({ name: "code-mode", version: VERSION }, { instructions: INSTRUCTIONS });
 
