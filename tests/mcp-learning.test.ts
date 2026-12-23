@@ -25,6 +25,23 @@ describe("learned results", () => {
   });
 });
 
+describe("error hints", () => {
+  test("wrong arguments give the signature", async () => {
+    await expect(mcp.echo.echo({ txt: "a" })).rejects.toThrow("Signature: echo(text: string, times?: number)");
+  });
+  test("an unknown tool gives the closest ones", async () => {
+    await expect(mcp.echo.echo_text({})).rejects.toThrow(/"echo_text" is not in echo's tool list\. Closest:\necho\(text: string/);
+    await expect(mcp.echo.zzz({})).rejects.toThrow('"zzz" is not in echo\'s tool list. Tools: echo, fail');
+  });
+  test("a tool the server accepts but does not list gets no suggestions", async () => {
+    await expect(mcp.echo.fail()).rejects.toThrow("boom"); // fills the cache
+    await expect(mcp.echo.hidden({})).rejects.toThrow(/^echo\.hidden: Input validation error: bad id$/);
+  });
+  test("other tool errors stay as they are", async () => {
+    await expect(mcp.echo.fail()).rejects.toThrow(/^echo\.fail: boom$/);
+  });
+});
+
 test("signatures show constants, so union options can be told apart", () => {
   const option = (type: string) => ({ type: "object", properties: { type: { type: "string", const: type } }, required: ["type"] });
   expect(sig({ properties: { view: { anyOf: [option("all"), option("mine")] } } })).toBe('view?: {type: "all"}|{type: "mine"}');

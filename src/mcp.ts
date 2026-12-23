@@ -43,6 +43,9 @@ export function unwrap(res: any): any {
 type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
 const MAX_RETURNS = 600;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+// list_issues, listIssues and "ListIssue" are the same words: servers rename tools and models guess the style.
+const words = (s: string) =>
+  s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => w.replace(/s$/, ""));
 const firstLine = (s: string) => (s.split(/\n|(?<=\.)\s/)[0] ?? "").slice(0, 100);
 
 function tsType(s: any): string {
@@ -152,6 +155,34 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     return `${t.name}(${sig(t.inputSchema)})${returns ? ` -> ${clip(returns, MAX_RETURNS)}` : ""}`;
   }
 
+  // A wrong tool name or wrong arguments: say what is right, so fixing it needs no extra docs call.
+  async function hint(server: string, tool: string, message: string): Promise<string> {
+    let tools = await toolList(server);
+    if (!tools.some((t) => t.name === tool)) tools = await toolList(server, true);
+    const known = tools.find((t) => t.name === tool);
+    const shapes = readShapes(server);
+    if (known) {
+      return /-32602|invalid (arg|param|input)|validation|required|missing/i.test(message) ? `\nSignature: ${signature(known, shapes)}` : "";
+    }
+    // The server knows the tool even if it does not list it (old names): suggesting others would mislead.
+    if (!message.includes(tool) || !/not found|unknown|no such|does ?n.t exist|does not exist/i.test(message)) return "";
+    const want = words(tool);
+    const score = (name: string) => {
+      const have = words(name);
+      return want.filter((w) => have.includes(w)).length / Math.max(want.length, have.length);
+    };
+    const close = tools
+      .map((t) => ({ t, n: score(t.name) }))
+      .filter((x) => x.n)
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 5);
+    // Not "does not exist": some servers still accept old names they no longer list.
+    const intro = `\n"${tool}" is not in ${server}'s tool list.`;
+    return close.length
+      ? `${intro} Closest:\n${close.map((x) => clip(signature(x.t, shapes), 500)).join("\n")}`
+      : `${intro} Tools: ${clip(tools.map((t) => t.name).join(", "), 1500)}`;
+  }
+
   const matches = (t: { name: string; description?: string }, f?: string) =>
     !f || `${t.name} ${t.description ?? ""}`.toLowerCase().includes(f.toLowerCase());
 
@@ -166,7 +197,15 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     },
     async call(server: string, tool: string, args: Record<string, unknown> = {}) {
       checkCancelled();
-      const out = unwrap(await (await client(server)).callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
+      const c = await client(server);
+      let out: any;
+      try {
+        out = unwrap(await c.callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
+      } catch (e: any) {
+        if (currentSignal()?.aborted) throw e;
+        const message = String(e?.message ?? e);
+        throw new Error(`${server}.${tool}: ${message}${await hint(server, tool, message).catch(() => "")}`);
+      }
       learn(server, tool, out);
       return out;
     },
