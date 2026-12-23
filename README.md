@@ -122,7 +122,8 @@ model ◀──── returned value only ──┘
 
 1. At startup, code-mode reads the layers and connects proxied servers lazily, on first use.
 2. The tool description lists the API, your helpers and your saved scripts in a short form.
-3. The script runs as an async function body. Logs and the return value come back, truncated to `CODE_MODE_MAX_OUTPUT`.
+3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
+4. After the first call to a proxied tool, `mcp.docs()` also shows the fields it returns. Only field names are cached, never values.
 
 ## Tools
 
@@ -140,8 +141,9 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `fs.read(path, {offset, limit})` `fs.write` `fs.edit(path, old, new, {all})` `fs.exists` `fs.glob(pattern)` | Files |
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
-| `mcp.<server>.<tool>(args)` `mcp.call` `mcp.tools` `mcp.servers()` | Proxied MCP servers |
-| `mcp.docs(server, filter)` | One-line tool signatures, cached in `~/.cache/code-mode/` |
+| `mcp.<server>.<tool>(args)` `mcp.call` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |
+| `mcp.tools(server, filter)` | Names and descriptions; with a filter, input schemas too |
+| `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/`. Long lists without a filter give names only |
 | `scripts.run(name, args)` `scripts.<name>(args)` `scripts.list()` | Saved scripts |
 | `help(keyword)` | Signatures of helpers and scripts |
 | `config` `args` `console.log` `sleep(ms)` `path` `require` | Utilities |
@@ -222,7 +224,7 @@ code-mode-mcp eval 'return (await fs.glob("**/*.ts")).length'
 | Env | Default |
 | --- | --- |
 | `CODE_MODE_HOME` | `~/.config/code-mode` |
-| `CODE_MODE_MAX_OUTPUT` | `20000` characters |
+| `CODE_MODE_MAX_OUTPUT` | `8000` characters |
 
 ## Development
 

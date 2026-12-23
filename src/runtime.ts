@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import * as pathMod from "node:path";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,10 +60,12 @@ export type RuntimeOpts = {
   config: Record<string, any>;
   mcp: any;
   maxOutput?: number;
+  outDir?: string;
 };
 
 export async function createRuntime(o: RuntimeOpts) {
-  const maxOutput = o.maxOutput ?? Number(process.env.CODE_MODE_MAX_OUTPUT ?? 20000);
+  const maxOutput = o.maxOutput ?? Number(process.env.CODE_MODE_MAX_OUTPUT ?? 8000);
+  const outDir = o.outDir ?? join(homedir(), ".cache/code-mode/out");
   const req = createRequire(join(process.cwd(), "noop.js"));
 
   function loadScripts(): Map<string, Script> {
@@ -129,6 +133,9 @@ export async function createRuntime(o: RuntimeOpts) {
   }
   const helperDocs = [...helperDocMap.values()];
 
+  // In its own block, so a script may declare a name the API already uses (`const path = ...`).
+  const compile = (names: string[], code: string) => new AsyncFunction(...names, `{${code}\n}`);
+
   function buildApi(log: (...a: unknown[]) => void) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
@@ -150,7 +157,7 @@ export async function createRuntime(o: RuntimeOpts) {
       run: (name: string, args: Record<string, unknown> = {}) => {
         const s = loadScripts().get(name);
         if (!s) throw new Error(`unknown script "${name}". Saved: ${[...loadScripts().keys()].join(", ") || "(none)"}`);
-        return new AsyncFunction(...Object.keys(api), "args", s.body)(...Object.values(api), args);
+        return compile([...Object.keys(api), "args"], s.body)(...Object.values(api), args);
       },
     };
     api.scripts = new Proxy(scriptsApi, {
@@ -158,6 +165,24 @@ export async function createRuntime(o: RuntimeOpts) {
         typeof k !== "string" || k === "then" ? undefined : k in t ? t[k] : (args?: Record<string, unknown>) => scriptsApi.run(k, args),
     });
     return api;
+  }
+
+  // Output over the limit goes to a file, so the model can look into it instead of running the script again.
+  // Private to the user (it may hold anything a script read) and removed after a day.
+  function spill(full: string): string | undefined {
+    try {
+      mkdirSync(outDir, { recursive: true, mode: 0o700 });
+      for (const f of readdirSync(outDir)) {
+        const p = join(outDir, f);
+        if (Date.now() - (statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 86_400_000) rmSync(p, { force: true });
+      }
+      const file = join(outDir, `${randomUUID().slice(0, 8)}.txt`);
+      writeFileSync(file, full, { mode: 0o600 });
+      return file;
+    } catch (e) {
+      console.error(`code-mode: could not save long output: ${e}`);
+      return undefined;
+    }
   }
 
   // Runs a script body. On timeout or when the script returns, the run's signal aborts: pending
@@ -177,7 +202,7 @@ export async function createRuntime(o: RuntimeOpts) {
         if (!ac.signal.aborted) logs.push(a.map(fmt).join(" "));
       });
       try {
-        const fn = new AsyncFunction(...Object.keys(api), "args", code);
+        const fn = compile([...Object.keys(api), "args"], code);
         const pending = fn(...Object.values(api), args);
         pending.catch(() => {}); // after a timeout its rejection is expected and must not crash the server
         result = await Promise.race([
@@ -191,7 +216,9 @@ export async function createRuntime(o: RuntimeOpts) {
           }),
         ]);
       } catch (e: any) {
-        error = e?.stack?.split("\n").slice(0, 4).join("\n") ?? String(e);
+        // The whole message (it may carry hints) plus where in the script it happened; frames of this server are noise.
+        const frames = String(e?.stack ?? "").split("\n").filter((l) => /^\s+at .*<anonymous>:\d+/.test(l)).slice(0, 2);
+        error = [String(e), ...frames].join("\n");
       } finally {
         clearTimeout(timer);
         if (!ac.signal.aborted) ac.abort(new Error("script already returned; background work cancelled"));
@@ -200,13 +227,20 @@ export async function createRuntime(o: RuntimeOpts) {
     });
 
     const ms = Math.round(performance.now() - t0);
-    let out = "";
-    if (logs.length) out += `--- logs ---\n${logs.join("\n")}\n`;
-    if (error) out += `--- error ---\n${error}\n`;
-    else out += `--- result ---\n${result === undefined ? "(undefined)" : fmt(result)}\n`;
-    if (out.length > maxOutput) out = `${out.slice(0, maxOutput)}\n…[truncated ${out.length - maxOutput} chars; return less]`;
+    const render = (show: (v: unknown) => string) =>
+      (logs.length ? `--- logs ---\n${logs.join("\n")}\n` : "") +
+      (error ? `--- error ---\n${error}\n` : `--- result ---\n${result === undefined ? "(undefined)" : show(result)}\n`);
+    let out = render(fmt);
+    if (out.length > maxOutput) {
+      // Indented in the file: one-line JSON is useless to grep or read by lines.
+      const file = spill(render((v) => (typeof v === "object" ? (JSON.stringify(v, null, 1) ?? fmt(v)) : fmt(v))));
+      // Keep the end too: errors and the last lines of a log are there.
+      const tail = Math.floor(maxOutput / 4);
+      const where = file ? `full output in ${file}; grep or read it there, don't rerun` : "return less";
+      out = `${out.slice(0, maxOutput - tail)}\n…[${out.length - maxOutput} of ${out.length} chars cut; ${where}]…\n${out.slice(-tail)}`;
+    }
     return { text: `${out}(${ms}ms)`, isError: !!error };
   }
 
-  return { run, loadScripts, saveScript, helperDocs };
+  return { run, loadScripts, saveScript, helperDocs, maxOutput };
 }

@@ -10,4 +10,12 @@ server.registerTool("fail", { description: "Always fails", inputSchema: {} }, as
   content: [{ type: "text", text: "boom" }],
   isError: true,
 }));
+// "hidden" answers but is not listed, like the old tool names some servers keep accepting.
+const handlers = (server.server as any)._requestHandlers as Map<string, (req: any, extra: any) => Promise<any>>;
+const callTool = handlers.get("tools/call");
+handlers.set("tools/call", async (req, extra) =>
+  req.params.name === "hidden"
+    ? { content: [{ type: "text", text: "Input validation error: bad id" }], isError: true }
+    : callTool?.(req, extra),
+);
 await server.connect(new StdioServerTransport());

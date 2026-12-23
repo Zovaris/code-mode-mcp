@@ -18,7 +18,7 @@ export async function makeRuntime(opts: { home?: string; cwd?: string } = {}) {
   const home = opts.home ?? tmp();
   const { layers, project } = resolveLayers(opts.cwd ?? process.cwd(), home);
   const { mcp, closeAll } = createMcp(loadServers(layers), { version: "test", cacheDir: join(home, ".cache") });
-  const rt = await createRuntime({ layers, home, project, config: loadConfig(layers), mcp });
+  const rt = await createRuntime({ layers, home, project, config: loadConfig(layers), mcp, outDir: join(home, ".cache/out") });
   return { ...rt, home, closeAll };
 }
 
