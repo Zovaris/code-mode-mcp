@@ -46,3 +46,28 @@ test("signatures show constants, so union options can be told apart", () => {
   const option = (type: string) => ({ type: "object", properties: { type: { type: "string", const: type } }, required: ["type"] });
   expect(sig({ properties: { view: { anyOf: [option("all"), option("mine")] } } })).toBe('view?: {type: "all"}|{type: "mine"}');
 });
+
+describe("listing", () => {
+  test("long docs without a filter are names only", async () => {
+    await mcp.docs("echo");
+    const file = readdirSync(cacheDir).find((f) => /^echo-\w+\.json$/.test(f)) ?? "";
+    const many = Array.from({ length: 80 }, (_, i) => ({ name: `tool_${i}`, description: "x".repeat(80), inputSchema: {} }));
+    writeFileSync(join(cacheDir, file), JSON.stringify(many));
+    const all = await mcp.docs("echo");
+    expect(all).toStartWith("tool_0, tool_1,");
+    expect(all).toContain("names only");
+    expect(all.length).toBeLessThan(1500);
+    expect(await mcp.docs("echo", "tool_7")).toContain("tool_7() // ");
+    expect(await mcp.docs("echo", "nothing-like-it")).toContain('nothing matches "nothing-like-it"');
+  });
+  test("a keyword finds a tool whatever its naming style", async () => {
+    const file = readdirSync(cacheDir).find((f) => /^echo-\w+\.json$/.test(f)) ?? "";
+    writeFileSync(join(cacheDir, file), JSON.stringify(["ListIssues", "ListIssueLabels", "GetTeam"].map((name) => ({ name, description: "", inputSchema: {} }))));
+    expect(await mcp.docs("echo", "list_issues")).toBe("ListIssues() // \nListIssueLabels() // ");
+    expect(await mcp.docs("echo", "getTeams")).toBe("GetTeam() // ");
+  });
+  test("tools includes input schemas only with a filter", async () => {
+    expect((await mcp.tools("echo"))[0]).toEqual({ name: "echo", description: "Echo text back." });
+    expect((await mcp.tools("echo", "echo"))[0].input.properties.text).toBeDefined();
+  });
+});

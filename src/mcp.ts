@@ -41,6 +41,7 @@ export function unwrap(res: any): any {
 }
 
 type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
+const MAX_DOCS = 4000; // unfiltered docs longer than this become a list of names
 const MAX_RETURNS = 600;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 // list_issues, listIssues and "ListIssue" are the same words: servers rename tools and models guess the style.
@@ -183,14 +184,20 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
       : `${intro} Tools: ${clip(tools.map((t) => t.name).join(", "), 1500)}`;
   }
 
-  const matches = (t: { name: string; description?: string }, f?: string) =>
-    !f || `${t.name} ${t.description ?? ""}`.toLowerCase().includes(f.toLowerCase());
+  const matches = (t: { name: string; description?: string }, f?: string) => {
+    if (!f || `${t.name} ${t.description ?? ""}`.toLowerCase().includes(f.toLowerCase())) return true;
+    const have = words(t.name);
+    const want = words(f);
+    return want.length > 0 && want.every((w) => have.includes(w));
+  };
 
   const api: Record<string, any> = {
     servers: () => Object.keys(serverCfgs),
+    // Input schemas are big, so they come only with a filter.
     async tools(server: string, filter?: string) {
       checkCancelled();
       const { tools } = await (await client(server)).listTools();
+      if (!filter) return tools.map((t) => ({ name: t.name, description: firstLine(t.description ?? "") }));
       return tools
         .filter((t) => matches(t, filter))
         .map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 300), input: t.inputSchema }));
@@ -214,10 +221,13 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
       if (typeof server !== "string" || !Object.hasOwn(serverCfgs, server)) await client(server); // throws the helpful error
       const tools = await toolList(server, o.refresh);
       const shapes = readShapes(server);
-      return tools
+      const text = tools
         .filter((t) => matches(t, filter))
         .map((t) => `${signature(t, shapes)} // ${firstLine(t.description)}`)
         .join("\n");
+      if (text && (filter || text.length <= MAX_DOCS)) return text;
+      const why = filter ? `nothing matches "${filter}"; these are the names` : "names only";
+      return `${tools.map((t) => t.name).join(", ")}\n(${why}; mcp.docs("${server}", "keyword") gives signatures)`;
     },
   };
 

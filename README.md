@@ -141,8 +141,9 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `fs.read(path, {offset, limit})` `fs.write` `fs.edit(path, old, new, {all})` `fs.exists` `fs.glob(pattern)` | Files |
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
-| `mcp.<server>.<tool>(args)` `mcp.call` `mcp.tools` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |
-| `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/` |
+| `mcp.<server>.<tool>(args)` `mcp.call` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |
+| `mcp.tools(server, filter)` | Names and descriptions; with a filter, input schemas too |
+| `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/`. Long lists without a filter give names only |
 | `scripts.run(name, args)` `scripts.<name>(args)` `scripts.list()` | Saved scripts |
 | `help(keyword)` | Signatures of helpers and scripts |
 | `config` `args` `console.log` `sleep(ms)` `path` `require` | Utilities |
