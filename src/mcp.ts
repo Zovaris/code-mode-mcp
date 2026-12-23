@@ -44,6 +44,7 @@ const firstLine = (s: string) => (s.split(/\n|(?<=\.)\s/)[0] ?? "").slice(0, 100
 
 function tsType(s: any): string {
   if (!s) return "any";
+  if (s.const !== undefined) return JSON.stringify(s.const);
   if (s.enum) return s.enum.slice(0, 6).map((v: unknown) => JSON.stringify(v)).join("|") + (s.enum.length > 6 ? "|…" : "");
   if (s.anyOf || s.oneOf) return (s.anyOf ?? s.oneOf).map(tsType).filter((t: string) => t !== "null").join("|");
   const t = Array.isArray(s.type) ? s.type.filter((x: string) => x !== "null")[0] : s.type;
