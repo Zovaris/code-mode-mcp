@@ -58,6 +58,12 @@ describe("run", () => {
     expect(result((await rt.run('return greet("ana")', 5000)).text)).toBe("hi ana from project");
     expect(result((await rt.run('return help("greet")', 5000)).text)).toBe("greet(name) -> string // says hi");
   });
+  test("the whole error message is kept, without frames of this server", async () => {
+    const rt = await makeRuntime({ home });
+    const r = await rt.run('throw new Error("l1\\nl2\\nl3\\nl4\\nl5\\nl6")', 5000);
+    expect(r.text).toContain("Error: l1\nl2\nl3\nl4\nl5\nl6");
+    expect(r.text).not.toContain("runtime.ts");
+  });
   test("output is truncated", async () => {
     const rt = await makeRuntime({ home });
     const r = await rt.run('return "x".repeat(50000)', 5000);

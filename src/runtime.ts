@@ -191,7 +191,9 @@ export async function createRuntime(o: RuntimeOpts) {
           }),
         ]);
       } catch (e: any) {
-        error = e?.stack?.split("\n").slice(0, 4).join("\n") ?? String(e);
+        // The whole message (it may carry hints) plus where in the script it happened; frames of this server are noise.
+        const frames = String(e?.stack ?? "").split("\n").filter((l) => /^\s+at .*<anonymous>:\d+/.test(l)).slice(0, 2);
+        error = [String(e), ...frames].join("\n");
       } finally {
         clearTimeout(timer);
         if (!ac.signal.aborted) ac.abort(new Error("script already returned; background work cancelled"));
