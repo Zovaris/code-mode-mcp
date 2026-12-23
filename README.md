@@ -122,7 +122,7 @@ model ◀──── returned value only ──┘
 
 1. At startup, code-mode reads the layers and connects proxied servers lazily, on first use.
 2. The tool description lists the API, your helpers and your saved scripts in a short form.
-3. The script runs as an async function body. Logs and the return value come back, truncated to `CODE_MODE_MAX_OUTPUT`.
+3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
 
 ## Tools
 
@@ -222,7 +222,7 @@ code-mode-mcp eval 'return (await fs.glob("**/*.ts")).length'
 | Env | Default |
 | --- | --- |
 | `CODE_MODE_HOME` | `~/.config/code-mode` |
-| `CODE_MODE_MAX_OUTPUT` | `20000` characters |
+| `CODE_MODE_MAX_OUTPUT` | `8000` characters |
 
 ## Development
 

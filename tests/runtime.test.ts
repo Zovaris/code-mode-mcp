@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { merge, resolveLayers } from "../src/layers.ts";
 import { makeRuntime, result, tmp, writeTree } from "./helpers.ts";
@@ -58,16 +58,41 @@ describe("run", () => {
     expect(result((await rt.run('return greet("ana")', 5000)).text)).toBe("hi ana from project");
     expect(result((await rt.run('return help("greet")', 5000)).text)).toBe("greet(name) -> string // says hi");
   });
+  test("long output keeps its start and end, and the whole of it goes to a private file", async () => {
+    const rt = await makeRuntime({ home });
+    const r = await rt.run('return { first: 1, list: Array.from({ length: 5000 }, (_, i) => "item" + i), last: 2 }', 5000);
+    expect(r.text.length).toBeLessThan(rt.maxOutput + 400);
+    expect(r.text).toContain('{"first":1');
+    expect(r.text).toContain('"last":2}');
+    const file = r.text.match(/full output in (\S+);/)?.[1] ?? "";
+    expect(readFileSync(file, "utf8")).toContain('\n  "item2500",\n');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+  test("an error after long logs is still visible", async () => {
+    const rt = await makeRuntime({ home });
+    const r = await rt.run('console.log("x".repeat(50000)); throw new Error("the cause")', 5000);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("the cause");
+  });
   test("the whole error message is kept, without frames of this server", async () => {
     const rt = await makeRuntime({ home });
     const r = await rt.run('throw new Error("l1\\nl2\\nl3\\nl4\\nl5\\nl6")', 5000);
     expect(r.text).toContain("Error: l1\nl2\nl3\nl4\nl5\nl6");
     expect(r.text).not.toContain("runtime.ts");
   });
-  test("output is truncated", async () => {
+  test("saved outputs are removed after a day", async () => {
     const rt = await makeRuntime({ home });
-    const r = await rt.run('return "x".repeat(50000)', 5000);
-    expect(r.text).toContain("truncated");
+    const old = join(home, ".cache/out/old.txt");
+    writeTree(home, { ".cache/out/old.txt": "x" });
+    utimesSync(old, new Date(0), new Date(0));
+    await rt.run('return "x".repeat(50000)', 5000);
+    expect(existsSync(old)).toBe(false);
+  });
+  test("short output writes no file", async () => {
+    const fresh = tmp();
+    const rt = await makeRuntime({ home: fresh });
+    await rt.run("return 1", 5000);
+    expect(existsSync(join(fresh, ".cache/out"))).toBe(false);
   });
 });
 
