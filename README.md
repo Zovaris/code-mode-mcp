@@ -123,6 +123,7 @@ model ◀──── returned value only ──┘
 1. At startup, code-mode reads the layers and connects proxied servers lazily, on first use.
 2. The tool description lists the API, your helpers and your saved scripts in a short form.
 3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
+4. After the first call to a proxied tool, `mcp.docs()` also shows the fields it returns. Only field names are cached, never values.
 
 ## Tools
 
@@ -141,7 +142,7 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
 | `mcp.<server>.<tool>(args)` `mcp.call` `mcp.tools` `mcp.servers()` | Proxied MCP servers |
-| `mcp.docs(server, filter)` | One-line tool signatures, cached in `~/.cache/code-mode/` |
+| `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/` |
 | `scripts.run(name, args)` `scripts.<name>(args)` `scripts.list()` | Saved scripts |
 | `help(keyword)` | Signatures of helpers and scripts |
 | `config` `args` `console.log` `sleep(ms)` `path` `require` | Utilities |

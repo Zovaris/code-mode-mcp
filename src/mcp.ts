@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { checkCancelled, currentSignal } from "./context.ts";
 import type { ServerCfg } from "./layers.ts";
+import { mergeShape, type Shape, shapeOf, showShape } from "./shape.ts";
 
 // Secrets stay out of the config: "${cmd:security find-generic-password ...}" runs a command,
 // "${env:VAR}" reads the environment.
@@ -39,7 +40,9 @@ export function unwrap(res: any): any {
   return out;
 }
 
-type CachedTool = { name: string; description: string; inputSchema: any };
+type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
+const MAX_RETURNS = 600;
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const firstLine = (s: string) => (s.split(/\n|(?<=\.)\s/)[0] ?? "").slice(0, 100);
 
 function tsType(s: any): string {
@@ -99,39 +102,82 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     return c;
   }
 
+  // Keyed by the server's config too, so a project layer that redefines a server name never reads another server's cache.
+  const cacheFile = (server: string, kind = "") => {
+    const cfgHash = createHash("sha256").update(JSON.stringify(serverCfgs[server] ?? null)).digest("hex").slice(0, 12);
+    return join(cacheDir, `${server}-${cfgHash}${kind}.json`);
+  };
+  const readCache = (file: string): any => {
+    try {
+      return JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return undefined; // missing or damaged: rebuilt by the caller
+    }
+  };
+  // Several clients may share the cache, so replace the file whole.
+  const writeCache = (file: string, data: unknown) => {
+    mkdirSync(cacheDir, { recursive: true });
+    const part = `${file}.${process.pid}.tmp`;
+    writeFileSync(part, JSON.stringify(data));
+    renameSync(part, file);
+  };
+
+  async function toolList(server: string, refresh = false): Promise<CachedTool[]> {
+    const file = cacheFile(server);
+    const cached = refresh ? undefined : readCache(file);
+    if (cached) return cached;
+    checkCancelled();
+    const res = await (await client(server)).listTools();
+    const tools = res.tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema }));
+    writeCache(file, tools);
+    return tools;
+  }
+
+  const readShapes = (server: string): Record<string, Shape> => readCache(cacheFile(server, ".shapes")) ?? {};
+
+  function learn(server: string, tool: string, value: unknown) {
+    try {
+      const shapes = readShapes(server);
+      const old = Object.hasOwn(shapes, tool) ? shapes[tool] : undefined;
+      const next = old === undefined ? shapeOf(value) : mergeShape(old, shapeOf(value));
+      if (JSON.stringify(next) !== JSON.stringify(old)) writeCache(cacheFile(server, ".shapes"), { ...shapes, [tool]: next });
+    } catch (e) {
+      console.error(`code-mode: could not cache the shape of ${server}.${tool}: ${e}`);
+    }
+  }
+
+  function signature(t: CachedTool, shapes: Record<string, Shape>): string {
+    const seen = Object.hasOwn(shapes, t.name) ? shapes[t.name] : undefined;
+    const returns = seen !== undefined && seen !== "null" ? showShape(seen) : t.outputSchema ? tsType(t.outputSchema) : "";
+    return `${t.name}(${sig(t.inputSchema)})${returns ? ` -> ${clip(returns, MAX_RETURNS)}` : ""}`;
+  }
+
+  const matches = (t: { name: string; description?: string }, f?: string) =>
+    !f || `${t.name} ${t.description ?? ""}`.toLowerCase().includes(f.toLowerCase());
+
   const api: Record<string, any> = {
     servers: () => Object.keys(serverCfgs),
     async tools(server: string, filter?: string) {
       checkCancelled();
       const { tools } = await (await client(server)).listTools();
-      const f = filter?.toLowerCase();
       return tools
-        .filter((t) => !f || t.name.toLowerCase().includes(f) || (t.description ?? "").toLowerCase().includes(f))
+        .filter((t) => matches(t, filter))
         .map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 300), input: t.inputSchema }));
     },
     async call(server: string, tool: string, args: Record<string, unknown> = {}) {
       checkCancelled();
-      const res = await (await client(server)).callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() });
-      return unwrap(res);
+      const out = unwrap(await (await client(server)).callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
+      learn(server, tool, out);
+      return out;
     },
     // Compact TS-like signatures, cached on disk so reading them needs no connection.
     async docs(server: string, filter?: string, o: { refresh?: boolean } = {}) {
-      // Keyed by the server's config too, so a project layer that redefines a server name never reads another server's cache.
-      const cfgHash = createHash("sha256").update(JSON.stringify(serverCfgs[server] ?? null)).digest("hex").slice(0, 12);
-      const file = join(cacheDir, `${server}-${cfgHash}.json`);
-      let tools: CachedTool[] | undefined;
-      if (!o.refresh && existsSync(file)) tools = JSON.parse(readFileSync(file, "utf8"));
-      if (!tools) {
-        checkCancelled();
-        const res = await (await client(server)).listTools();
-        tools = res.tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema }));
-        mkdirSync(cacheDir, { recursive: true });
-        writeFileSync(file, JSON.stringify(tools));
-      }
-      const f = filter?.toLowerCase();
+      if (typeof server !== "string" || !Object.hasOwn(serverCfgs, server)) await client(server); // throws the helpful error
+      const tools = await toolList(server, o.refresh);
+      const shapes = readShapes(server);
       return tools
-        .filter((t) => !f || t.name.toLowerCase().includes(f) || t.description.toLowerCase().includes(f))
-        .map((t) => `${t.name}(${sig(t.inputSchema)}) // ${firstLine(t.description)}`)
+        .filter((t) => matches(t, filter))
+        .map((t) => `${signature(t, shapes)} // ${firstLine(t.description)}`)
         .join("\n");
     },
   };

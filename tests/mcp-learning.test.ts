@@ -1,5 +1,29 @@
-import { expect, test } from "bun:test";
-import { sig } from "../src/mcp.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createMcp, sig } from "../src/mcp.ts";
+import { tmp } from "./helpers.ts";
+
+const cfg = { echo: { command: process.execPath, args: [join(import.meta.dir, "fixtures/echo-server.ts")] } };
+const cacheDir = tmp();
+const { mcp, closeAll } = createMcp(cfg, { version: "test", cacheDir });
+afterAll(closeAll);
+
+describe("learned results", () => {
+  test("docs shows the returned fields after the first call, also in a new process", async () => {
+    expect(await mcp.docs("echo", "echo")).not.toContain("->");
+    await mcp.echo.echo({ text: "a" });
+    expect(await mcp.docs("echo", "echo")).toBe("echo(text: string, times?: number) -> {echoed} // Echo text back.");
+    const other = createMcp(cfg, { version: "test", cacheDir });
+    expect(await other.mcp.docs("echo", "echo")).toContain("-> {echoed}");
+    await other.closeAll();
+  });
+  test("a damaged cache is rebuilt and never breaks a call", async () => {
+    for (const f of readdirSync(cacheDir)) writeFileSync(join(cacheDir, f), "{broken");
+    expect(await mcp.echo.echo({ text: "a" })).toEqual({ echoed: "a" });
+    expect(await mcp.docs("echo", "echo")).toContain("-> {echoed}");
+  });
+});
 
 test("signatures show constants, so union options can be told apart", () => {
   const option = (type: string) => ({ type: "object", properties: { type: { type: "string", const: type } }, required: ["type"] });

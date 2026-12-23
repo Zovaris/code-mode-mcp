@@ -152,7 +152,7 @@ describe("mcp proxy", () => {
   });
   test("docs gives signatures; tool errors become script errors", async () => {
     const rt = await makeRuntime({ home });
-    expect(result((await rt.run('return mcp.docs("echo", "echo")', 15000)).text)).toBe("echo(text: string, times?: number) // Echo text back.");
+    expect(result((await rt.run('return mcp.docs("echo", "echo")', 15000)).text)).toMatch(/^echo\(text: string, times\?: number\).* \/\/ Echo text back\.$/);
     const r = await rt.run('return mcp.echo.fail()', 15000);
     expect(r.isError).toBe(true);
     expect(r.text).toContain("boom");
