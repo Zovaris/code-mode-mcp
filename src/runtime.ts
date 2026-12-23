@@ -133,6 +133,9 @@ export async function createRuntime(o: RuntimeOpts) {
   }
   const helperDocs = [...helperDocMap.values()];
 
+  // In its own block, so a script may declare a name the API already uses (`const path = ...`).
+  const compile = (names: string[], code: string) => new AsyncFunction(...names, `{${code}\n}`);
+
   function buildApi(log: (...a: unknown[]) => void) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
@@ -154,7 +157,7 @@ export async function createRuntime(o: RuntimeOpts) {
       run: (name: string, args: Record<string, unknown> = {}) => {
         const s = loadScripts().get(name);
         if (!s) throw new Error(`unknown script "${name}". Saved: ${[...loadScripts().keys()].join(", ") || "(none)"}`);
-        return new AsyncFunction(...Object.keys(api), "args", s.body)(...Object.values(api), args);
+        return compile([...Object.keys(api), "args"], s.body)(...Object.values(api), args);
       },
     };
     api.scripts = new Proxy(scriptsApi, {
@@ -199,7 +202,7 @@ export async function createRuntime(o: RuntimeOpts) {
         if (!ac.signal.aborted) logs.push(a.map(fmt).join(" "));
       });
       try {
-        const fn = new AsyncFunction(...Object.keys(api), "args", code);
+        const fn = compile([...Object.keys(api), "args"], code);
         const pending = fn(...Object.values(api), args);
         pending.catch(() => {}); // after a timeout its rejection is expected and must not crash the server
         result = await Promise.race([

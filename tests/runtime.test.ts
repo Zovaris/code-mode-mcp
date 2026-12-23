@@ -96,6 +96,11 @@ describe("run", () => {
   });
 });
 
+test("a script may declare names the API uses", async () => {
+  const rt = await makeRuntime({ home });
+  expect(result((await rt.run("const fs = 1, path = 2; return fs + path // end", 5000)).text)).toBe(3);
+});
+
 describe("timeout", () => {
   test("cancels the script and kills its processes", async () => {
     const rt = await makeRuntime({ home });
