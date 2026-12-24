@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { glob as tinyglob } from "tinyglobby";
+import { callable, known, warn } from "./call.ts";
 import { checkCancelled, currentSignal, killTree, track } from "./context.ts";
 
 export const abs = (p: string) => resolve(process.cwd(), p.replace(/^~(?=\/|$)/, homedir()));
@@ -36,40 +37,46 @@ function collect(cmd: string, args: string[], opts: { cwd?: string; timeout?: nu
   });
 }
 
-export async function sh(cmd: string, opts: { cwd?: string; timeout?: number; check?: boolean } = {}): Promise<ShResult> {
+export type ShOpts = { cwd?: string; timeout?: number; check?: boolean };
+export const sh = callable("sh", async (cmd: string, opts: ShOpts = {}): Promise<ShResult> => {
+  known("sh", opts, ["cwd", "timeout", "check"]);
   const r = await collect("/bin/bash", ["-c", cmd], { cwd: opts.cwd ? abs(opts.cwd) : undefined, timeout: opts.timeout });
   if (opts.check && r.code !== 0) throw new Error(`sh exit ${r.code}: ${r.stderr.trim() || r.stdout.trim()}`);
   return r;
-}
+}, "once");
 
-export const sleep = (ms: number) =>
+export const sleep = callable("sleep", (ms: number) =>
   new Promise<void>((done, fail) => {
-    checkCancelled();
     const signal = currentSignal();
     const t = setTimeout(done, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(t);
       fail(signal.reason);
     }, { once: true });
-  });
+  }));
+
+// A default limit the script did not ask for must be told, or its counts are wrong.
+function cut<T>(name: string, all: T[], limit: number | undefined, standard: number): T[] {
+  if (limit === undefined && all.length > standard) warn(`${name} returned the first ${standard} of ${all.length}; pass {limit} for more`);
+  return all.slice(0, limit ?? standard);
+}
 
 export const fs = {
-  async read(path: string, opts: { offset?: number; limit?: number } = {}) {
-    checkCancelled();
+  read: callable("fs.read", async (path: string, opts: { offset?: number; limit?: number } = {}) => {
+    known("fs.read", opts, ["offset", "limit"]);
     const text = await readFile(abs(path), "utf8");
     if (opts.offset === undefined && opts.limit === undefined) return text;
     const start = Math.max(0, (opts.offset ?? 1) - 1);
     return text.split("\n").slice(start, opts.limit ? start + opts.limit : undefined).join("\n");
-  },
-  async write(path: string, content: string) {
-    checkCancelled();
+  }),
+  write: callable("fs.write", async (path: string, content: string) => {
     const p = abs(path);
     await mkdir(dirname(p), { recursive: true });
     await writeFile(p, content);
     return true;
-  },
-  async edit(path: string, oldStr: string, newStr: string, opts: { all?: boolean } = {}) {
-    checkCancelled();
+  }, "retry"),
+  edit: callable("fs.edit", async (path: string, oldStr: string, newStr: string, opts: { all?: boolean } = {}) => {
+    known("fs.edit", opts, ["all"]);
     const p = abs(path);
     const text = await readFile(p, "utf8");
     const n = text.split(oldStr).length - 1;
@@ -77,20 +84,20 @@ export const fs = {
     if (n > 1 && !opts.all) throw new Error(`edit: ${n} matches in ${path}; pass {all:true}`);
     await writeFile(p, opts.all ? text.split(oldStr).join(newStr) : text.replace(oldStr, () => newStr));
     return n;
-  },
-  async exists(path: string) {
+  }, "once"),
+  exists: callable("fs.exists", async (path: string) => {
     return existsSync(abs(path));
-  },
-  async glob(pattern: string, opts: { cwd?: string; limit?: number } = {}) {
-    checkCancelled();
+  }),
+  glob: callable("fs.glob", async (pattern: string, opts: { cwd?: string; limit?: number } = {}) => {
+    known("fs.glob", opts, ["cwd", "limit"]);
     const files = await tinyglob(pattern, {
       cwd: opts.cwd ? abs(opts.cwd) : process.cwd(),
       onlyFiles: true,
       dot: true,
       ignore: ["**/node_modules/**", "**/.git/**"],
     });
-    return files.sort().slice(0, opts.limit ?? 1000);
-  },
+    return cut("fs.glob", files.sort(), opts.limit, 1000);
+  }),
 };
 
 // ripgrep when available (fast, honors .gitignore); otherwise plain grep -r, so grep() never silently returns [].
@@ -100,7 +107,8 @@ export const hasRipgrep = () => (rgAvailable ??= spawnSync("rg", ["--version"]).
 export type GrepOpts = { path?: string; glob?: string; ignoreCase?: boolean; limit?: number; filesOnly?: boolean };
 export type GrepHit = { file: string; line: number; text: string };
 
-export async function grep(pattern: string, opts: GrepOpts = {}): Promise<GrepHit[] | string[]> {
+export const grep = callable("grep", async (pattern: string, opts: GrepOpts = {}): Promise<GrepHit[] | string[]> => {
+  known("grep", opts, ["path", "glob", "ignoreCase", "limit", "filesOnly"]);
   const target = opts.path ? abs(opts.path) : ".";
   let cmd: string;
   let args: string[];
@@ -120,14 +128,40 @@ export async function grep(pattern: string, opts: GrepOpts = {}): Promise<GrepHi
   const r = await collect(cmd, args);
   // Both exit 1 when nothing matches; 2 means a real error (bad regex, missing path).
   if (r.code > 1) throw new Error(`grep: ${r.stderr.trim() || `exit ${r.code}`}`);
-  const lines = r.stdout
+  const all = r.stdout
     .split("\n")
     .filter(Boolean)
-    .map((l) => l.replace(/^\.\//, "").replace(`${process.cwd()}/`, ""))
-    .slice(0, opts.limit ?? 500);
+    .map((l) => l.replace(/^\.\//, "").replace(`${process.cwd()}/`, ""));
+  const lines = cut("grep", all, opts.limit, 500);
   if (opts.filesOnly) return lines;
   return lines.map((l) => {
     const m = l.match(/^(.*?):(\d+):(.*)$/);
     return m ? { file: m[1] ?? "", line: Number(m[2]), text: m[3] ?? "" } : { file: "", line: 0, text: l };
   });
+});
+
+// The runtime's own fetch, stopped with the script. The body is read here so the response can be recorded;
+// an event stream may never end, so it is refused.
+type Saved = { status: number; statusText: string; headers: [string, string][]; url: string; body: string };
+const send = callable("fetch", async (url: string, init: RequestInit = {}): Promise<Saved> => {
+  const signals = [currentSignal(), init.signal].filter((s) => !!s) as AbortSignal[];
+  const res = await globalThis.fetch(url, { ...init, signal: signals.length ? AbortSignal.any(signals) : undefined });
+  if (res.headers.get("content-type")?.includes("text/event-stream")) {
+    await res.body?.cancel();
+    throw new Error("fetch: event streams are not supported; use sh with curl --max-time");
+  }
+  const body = Buffer.from(await res.arrayBuffer()).toString("base64");
+  return { status: res.status, statusText: res.statusText, headers: [...res.headers], url: res.url, body };
+}, (_url, init) => (/^(get|head)$/i.test(init?.method ?? "GET") ? "read" : "once"));
+
+export async function fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+  const to = await input;
+  const own = to instanceof Request
+    ? { method: to.method, headers: Object.fromEntries(to.headers), body: to.body ? await to.arrayBuffer() : undefined, signal: to.signal }
+    : {};
+  const r = await send(to instanceof Request ? to.url : String(to), { ...own, ...init });
+  const body = [204, 205, 304].includes(r.status) ? null : Buffer.from(r.body, "base64");
+  const res = new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+  Object.defineProperty(res, "url", { value: r.url });
+  return res;
 }

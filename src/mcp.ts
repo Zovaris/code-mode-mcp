@@ -1,20 +1,27 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { callable, settle } from "./call.ts";
 import { checkCancelled, currentSignal } from "./context.ts";
+import type { Effect } from "./journal.ts";
 import type { ServerCfg } from "./layers.ts";
+import { type Doc, rank, words } from "./search.ts";
 import { mergeShape, type Shape, shapeOf, showShape } from "./shape.ts";
 
 // Secrets stay out of the config: "${cmd:security find-generic-password ...}" runs a command,
 // "${env:VAR}" reads the environment.
 export function expand(v: string): string {
   return v
-    .replace(/\$\{env:([^}]+)\}/g, (_m, k) => process.env[k] ?? "")
+    .replace(/\$\{env:([^}]+)\}/g, (_m, k) => {
+      const value = process.env[k];
+      if (value === undefined) throw new Error(`environment variable ${k} is not set (it is used in servers.json)`);
+      return value;
+    })
     .replace(/\$\{cmd:([^}]+)\}/g, (_m, cmd) => {
       try {
         return execFileSync("/bin/bash", ["-lc", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -26,7 +33,7 @@ export function expand(v: string): string {
 const expandAll = (o?: Record<string, string>) => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, expand(v)]));
 
 export function unwrap(res: any): any {
-  if (res?.structuredContent !== undefined) return res.structuredContent;
+  if (res?.structuredContent !== undefined && !res.isError) return res.structuredContent;
   const vals = (res?.content ?? []).map((p: any) => {
     if (p.type !== "text") return p;
     try {
@@ -40,13 +47,13 @@ export function unwrap(res: any): any {
   return out;
 }
 
-type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
+type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any; annotations?: any };
+const LIST_TTL = 86_400_000; // servers add and rename tools
 const MAX_DOCS = 4000; // unfiltered docs longer than this become a list of names
 const MAX_RETURNS = 600;
+const MAX_FOUND = 700;
+export const NOTHING = "nothing found; try other words, or mcp.servers() and mcp.docs(server)";
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-// list_issues, listIssues and "ListIssue" are the same words: servers rename tools and models guess the style.
-const words = (s: string) =>
-  s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => w.replace(/s$/, ""));
 const firstLine = (s: string) => (s.split(/\n|(?<=\.)\s/)[0] ?? "").slice(0, 100);
 
 function tsType(s: any): string {
@@ -129,11 +136,33 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
   async function toolList(server: string, refresh = false): Promise<CachedTool[]> {
     const file = cacheFile(server);
     const cached = refresh ? undefined : readCache(file);
-    if (cached) return cached;
+    if (cached && Date.now() - statSync(file).mtimeMs < LIST_TTL) return cached;
     checkCancelled();
-    const res = await (await client(server)).listTools();
-    const tools = res.tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema }));
-    writeCache(file, tools);
+    try {
+      const tools = (await listAll(server)).map((t) => ({
+        name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema, annotations: t.annotations,
+      }));
+      writeCache(file, tools);
+      return tools;
+    } catch (e) {
+      if (cached) return cached; // an old list is better than none
+      throw e;
+    }
+  }
+
+  // Servers with many tools send them in pages.
+  async function listAll(server: string) {
+    const c = await client(server);
+    const tools = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await c.listTools(cursor ? { cursor } : undefined);
+      tools.push(...page.tools);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) break; // a server that repeats its cursor would loop forever
+      if (cursor) seen.add(cursor);
+    } while (cursor);
     return tools;
   }
 
@@ -191,30 +220,80 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     return want.length > 0 && want.every((w) => have.includes(w));
   };
 
+  // Servers say which tools only read; without that, a call is taken as one that must not be repeated blindly.
+  const effectOf = (server: string, tool: string): Effect => {
+    const a = readCache(cacheFile(server))?.find?.((t: CachedTool) => t.name === tool)?.annotations;
+    return a?.readOnlyHint ? "read" : a?.idempotentHint ? "retry" : "once";
+  };
+  const callTool = callable("mcp", async (server: string, tool: string, args: Record<string, unknown>) => {
+    const c = await client(server);
+    let out: any;
+    try {
+      out = unwrap(await c.callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
+    } catch (e: any) {
+      if (currentSignal()?.aborted) throw e;
+      const message = String(e?.message ?? e);
+      throw new Error(`${server}.${tool}: ${message}${await hint(server, tool, message).catch(() => "")}`);
+    }
+    learn(server, tool, out);
+    return out;
+  }, (server, tool) => effectOf(server, tool));
+
+  async function toolDocs(): Promise<{ docs: Doc[]; failed: string[] }> {
+    const failed: string[] = [];
+    const lists = await Promise.all(
+      Object.keys(serverCfgs).map(async (server) => {
+        try {
+          const shapes = readShapes(server);
+          const at = /^[A-Za-z_$][\w$]*$/.test(server) ? `mcp.${server}.` : `mcp[${JSON.stringify(server)}].`;
+          return (await toolList(server)).map((t): Doc => {
+            const full = signature(t, shapes);
+            const cut = full.length > MAX_FOUND ? `${full.slice(0, MAX_FOUND)}… (all: mcp.docs("${server}", "${t.name}"))` : full;
+            return {
+              text: `${at}${cut} // ${firstLine(t.description)}`,
+              fields: [[t.name, 4], [server, 2], [Object.keys(t.inputSchema?.properties ?? {}).join(" "), 1], [t.description, 1]],
+            };
+          });
+        } catch (e: any) {
+          if (currentSignal()?.aborted) throw e;
+          failed.push(`(${server} could not be searched: ${clip(String(e?.message ?? e), 200)})`);
+          return [];
+        }
+      }),
+    );
+    return { docs: lists.flat(), failed };
+  }
+
+  // One line per server for the tool description. Never connects: it comes from servers.json, or from the
+  // things its cached tools are about (ListIssues, CreateIssue, GetTeam -> issue, team).
+  const about = (server: string): string => {
+    const text = serverCfgs[server]?.description;
+    if (typeof text === "string") return clip(text.replace(/\s+/g, " ").trim(), 100);
+    const tools = readCache(cacheFile(server));
+    if (!Array.isArray(tools)) return "";
+    const count = new Map<string, number>();
+    for (const t of tools) for (const w of new Set(words(String(t.name)).slice(1))) count.set(w, (count.get(w) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([w]) => w).join(", ");
+  };
+
   const api: Record<string, any> = {
     servers: () => Object.keys(serverCfgs),
     // Input schemas are big, so they come only with a filter.
     async tools(server: string, filter?: string) {
       checkCancelled();
-      const { tools } = await (await client(server)).listTools();
+      const tools = await listAll(server);
       if (!filter) return tools.map((t) => ({ name: t.name, description: firstLine(t.description ?? "") }));
       return tools
         .filter((t) => matches(t, filter))
         .map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 300), input: t.inputSchema }));
     },
     async call(server: string, tool: string, args: Record<string, unknown> = {}) {
-      checkCancelled();
-      const c = await client(server);
-      let out: any;
-      try {
-        out = unwrap(await c.callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
-      } catch (e: any) {
-        if (currentSignal()?.aborted) throw e;
-        const message = String(e?.message ?? e);
-        throw new Error(`${server}.${tool}: ${message}${await hint(server, tool, message).catch(() => "")}`);
-      }
-      learn(server, tool, out);
-      return out;
+      return callTool(server, tool, args);
+    },
+    // Ranked tools of every server, as ready-to-call signatures.
+    async search(query: string, o: { limit?: number } = {}) {
+      const { docs, failed } = await toolDocs();
+      return [...rank(docs, await settle(query), o.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
     },
     // Compact TS-like signatures, cached on disk so reading them needs no connection.
     async docs(server: string, filter?: string, o: { refresh?: boolean } = {}) {
@@ -238,7 +317,7 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
       if (server in target) return target[server];
       return new Proxy({}, {
         get: (_t, tool: string | symbol) =>
-          typeof tool === "string" && tool !== "then" ? (args?: Record<string, unknown>) => api.call(server, tool, args) : undefined,
+          typeof tool === "string" && tool !== "then" && tool !== "toJSON" ? (args?: Record<string, unknown>) => api.call(server, tool, args) : undefined,
       });
     },
   });
@@ -248,5 +327,5 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     clients.clear();
   }
 
-  return { mcp, closeAll };
+  return { mcp, closeAll, about, toolDocs };
 }

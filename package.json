@@ -1,6 +1,6 @@
 {
   "name": "@zovaris/code-mode-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Code Mode for any MCP client: the model writes one JavaScript script that reads files, greps, runs shell and calls other MCP servers, and only the result comes back.",
   "type": "module",
   "license": "MIT",
@@ -49,6 +49,10 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/bun": "latest",
+    "css-select": "^7.0.0",
+    "domhandler": "^6.0.1",
+    "parse5": "^8.1.1",
+    "parse5-htmlparser2-tree-adapter": "^8.0.2",
     "tinyglobby": "^0.2.17",
     "typescript": "^7",
     "zod": "^4.6.7"

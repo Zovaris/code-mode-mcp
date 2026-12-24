@@ -31,8 +31,8 @@ describe("layers", () => {
     expect(merge({ a: { x: 1, y: [1] } }, { a: { y: [2] } })).toEqual({ a: { x: 1, y: [2] } });
   });
   test("project layer is found walking up and wins", async () => {
-    expect(resolveLayers(process.cwd(), home).layers.map((l) => l.scope)).toEqual(["global", "project"]);
     const rt = await makeRuntime({ home });
+    expect(resolveLayers(process.cwd(), home).layers.map((l) => l.scope)).toEqual(["global", "project"]);
     expect(result((await rt.run("return config", 5000)).text)).toEqual({ team: "project", nested: { a: 1, b: 2 } });
     expect(result((await rt.run("return scripts.double({ n: 2 })", 5000)).text)).toBe(6);
     await rt.closeAll();
@@ -64,7 +64,8 @@ describe("run", () => {
     expect(r.text.length).toBeLessThan(rt.maxOutput + 400);
     expect(r.text).toContain('{"first":1');
     expect(r.text).toContain('"last":2}');
-    const file = r.text.match(/full output in (\S+);/)?.[1] ?? "";
+    const file = r.text.match(/full output in (\S+?)\]?…/)?.[1] ?? "";
+    expect(result((await rt.run("return state.last.list.length", 5000)).text)).toBe(5000);
     expect(readFileSync(file, "utf8")).toContain('\n  "item2500",\n');
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
