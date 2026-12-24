@@ -31,8 +31,8 @@ describe("layers", () => {
     expect(merge({ a: { x: 1, y: [1] } }, { a: { y: [2] } })).toEqual({ a: { x: 1, y: [2] } });
   });
   test("project layer is found walking up and wins", async () => {
-    expect(resolveLayers(process.cwd(), home).layers.map((l) => l.scope)).toEqual(["global", "project"]);
     const rt = await makeRuntime({ home });
+    expect(resolveLayers(process.cwd(), home).layers.map((l) => l.scope)).toEqual(["global", "project"]);
     expect(result((await rt.run("return config", 5000)).text)).toEqual({ team: "project", nested: { a: 1, b: 2 } });
     expect(result((await rt.run("return scripts.double({ n: 2 })", 5000)).text)).toBe(6);
     await rt.closeAll();

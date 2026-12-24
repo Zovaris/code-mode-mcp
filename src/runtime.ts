@@ -13,6 +13,7 @@ import { findUp, type Layer } from "./layers.ts";
 import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
 import { type Doc, rank } from "./search.ts";
+import { setTrust } from "./trust.ts";
 import { createVars } from "./vars.ts";
 import { createWeb, redact } from "./web.ts";
 
@@ -83,6 +84,7 @@ export type RuntimeOpts = {
   layers: Layer[];
   home: string;
   project?: string;
+  untrusted?: string; // a project folder that exists and is not loaded
   config: Record<string, any>;
   mcp: any;
   toolDocs?: () => Promise<{ docs: Doc[]; failed: string[] }>;
@@ -122,8 +124,15 @@ export async function createRuntime(o: RuntimeOpts) {
 
   function layerDir(scope?: "global" | "project"): string {
     if (scope !== "project") return o.home;
+    if (o.untrusted) throw new Error(`${o.untrusted} is not trusted by the user, so nothing is saved there; use the global scope`);
+    if (o.project) return o.project;
     const git = findUp(".git");
-    return o.project ?? join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
+    const dir = join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+      setTrust(o.home, dir, true); // made here, not brought by a repository
+    }
+    return dir;
   }
   const vars = createVars(o.layers, layerDir);
   const web = createWeb(vars.all);

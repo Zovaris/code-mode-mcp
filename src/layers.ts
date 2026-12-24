@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isTrusted } from "./trust.ts";
 
 // Layers: global (~/.config/code-mode or $CODE_MODE_HOME) then project (.code-mode/ found walking
-// up from the cwd). Each may hold servers.json, config.json, lib/*.js and scripts/*.js; project wins.
+// up from the cwd, and only once the user has trusted it). Each may hold servers.json, config.json, lib/*.js and scripts/*.js; project wins.
 export type Layer = { scope: "global" | "project"; dir: string };
 
 export const defaultHome = () => process.env.CODE_MODE_HOME ?? join(homedir(), ".config/code-mode");
@@ -19,10 +20,12 @@ export function findUp(name: string, from = process.cwd(), skip?: string): strin
   }
 }
 
-export function resolveLayers(cwd = process.cwd(), home = defaultHome()): { layers: Layer[]; home: string; project?: string } {
-  const project = findUp(".code-mode", cwd, home);
+export function resolveLayers(cwd = process.cwd(), home = defaultHome()): { layers: Layer[]; home: string; project?: string; untrusted?: string } {
+  const found = findUp(".code-mode", cwd, home);
+  const project = found && isTrusted(home, found) ? found : undefined;
   return {
     home,
+    untrusted: project ? undefined : found,
     project,
     layers: [{ scope: "global", dir: home }, ...(project ? [{ scope: "project" as const, dir: project }] : [])],
   };

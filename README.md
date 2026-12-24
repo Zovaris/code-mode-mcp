@@ -43,6 +43,7 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 - **Background.** A long script gives an id and the session goes on.
 - **Resume.** A script that was cut or failed continues without repeating the calls it finished.
 - **Says what went wrong.** Calls without `await`, lists that were cut and what already ran before a failure are reported.
+- **Safe to open a repository.** A project's `.code-mode/` is ignored until you approve it.
 - **Never left running.** A script that times out or returns is cancelled, and every process it started is killed.
 
 > [!WARNING]
@@ -211,6 +212,17 @@ Everything specific to you is data, kept in a layer folder:
 | `scripts/*.js` | Saved actions: function bodies with a comment header |
 
 There are two layers. The global one is `~/.config/code-mode/` (or `$CODE_MODE_HOME`). The project one is `.code-mode/`, found by walking up from the cwd. The project layer wins: `config.json` deep-merges, and servers, helpers and scripts are overridden by name.
+
+### Trusting a project
+
+`.code-mode/` in a project can hold code that runs at startup and commands for MCP servers, so a cloned repository could run anything. It is ignored, and the model is told so, until you approve it from a terminal inside the project:
+
+```bash
+bunx --bun @zovaris/code-mode-mcp trust     # or npx -y, or the binary
+bunx --bun @zovaris/code-mode-mcp untrust
+```
+
+`trust` lists what will be loaded. You approve the folder once, so later changes to it are trusted too: look at them when you pull. A folder that `save_script` or `vars.set` creates for you is already trusted. The list is in `~/.config/code-mode/trusted.json`.
 
 ### Proxied servers
 

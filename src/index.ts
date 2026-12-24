@@ -9,6 +9,7 @@ import pkg from "../package.json" with { type: "json" };
 import { loadConfig, loadServers, resolveLayers } from "./layers.ts";
 import { createMcp } from "./mcp.ts";
 import { createRuntime, scriptSig } from "./runtime.ts";
+import { contents, setTrust } from "./trust.ts";
 
 const VERSION: string = pkg.version;
 
@@ -17,11 +18,33 @@ if (process.argv.includes("--version") || process.argv.includes("-v")) {
   process.exit(0);
 }
 
-const { layers, home, project } = resolveLayers();
+const { layers, home, project, untrusted } = resolveLayers();
+
+if (process.argv[2] === "trust" || process.argv[2] === "untrust") {
+  // code-mode-mcp trust [folder] | code-mode-mcp untrust [folder]
+  const on = process.argv[2] === "trust";
+  const at = resolveLayers(process.argv[3] ?? process.cwd());
+  const dir = at.project ?? at.untrusted;
+  if (!dir) {
+    console.error("no .code-mode folder here or above");
+    process.exit(1);
+  }
+  setTrust(home, dir, on);
+  console.log(on ? [`Trusted ${dir}`, ...contents(dir).map((l) => `  ${l}`), "Restart your client to load it. Later changes in this folder are trusted too."].join("\n") : `No longer trusted: ${dir}`);
+  process.exit(0);
+}
+
+// How the user runs this same program from a terminal.
+const self = /^(\/\$bunfs|B:.~BUN)/.test(process.argv[1] ?? "") // the standalone binary
+  ? process.execPath
+  : process.versions.bun ? "bunx --bun @zovaris/code-mode-mcp" : "npx -y @zovaris/code-mode-mcp";
+const UNTRUSTED = untrusted
+  ? `\nThis project has a ${untrusted} folder (helpers, scripts, MCP servers) that is NOT loaded: the user has not approved it. If it is needed, ask them to review it and run this themselves: ${self} trust ${JSON.stringify(untrusted)}. Never run that command or its scripts for them.`
+  : "";
 const config = loadConfig(layers);
 const serverCfgs = loadServers(layers);
 const { mcp, closeAll, about, toolDocs } = createMcp(serverCfgs, { version: VERSION });
-const rt = await createRuntime({ layers, home, project, config, mcp, toolDocs });
+const rt = await createRuntime({ layers, home, project, untrusted, config, mcp, toolDocs });
 // A script can leave a promise floating. Tell the model, never crash.
 process.on("unhandledRejection", rt.onUnhandled);
 
@@ -44,6 +67,7 @@ if (cli === "eval" || cli === "run" || cli === "scripts" || cli === "resume") {
     failed = r.isError;
   }
   console.log(text);
+  if (UNTRUSTED) console.error(`code-mode: ${untrusted} is not loaded; review it and run: ${self} trust`);
   await closeAll();
   process.exit(failed ? 1 : 0);
 }
@@ -64,7 +88,7 @@ API (all async: await every call): fs.read(p,{offset,limit}) fs.write fs.edit(p,
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
 Repeated action or user asks to save one -> save_script; keep specifics in args/config.
 Long scripts go on in the background after a minute (or at once with background: true) and you get an id for script_status. A script that failed or was cut may give a resume id: use it instead of starting over.
-Put long text or text with backticks in args, not inside the code.`;
+Put long text or text with backticks in args, not inside the code.${UNTRUSTED}`;
 
 const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${servers.join(", ") || "(none)"}.`;
 
