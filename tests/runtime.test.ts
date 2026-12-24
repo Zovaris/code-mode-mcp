@@ -64,7 +64,8 @@ describe("run", () => {
     expect(r.text.length).toBeLessThan(rt.maxOutput + 400);
     expect(r.text).toContain('{"first":1');
     expect(r.text).toContain('"last":2}');
-    const file = r.text.match(/full output in (\S+);/)?.[1] ?? "";
+    const file = r.text.match(/full output in (\S+?)\]?…/)?.[1] ?? "";
+    expect(result((await rt.run("return state.last.list.length", 5000)).text)).toBe(5000);
     expect(readFileSync(file, "utf8")).toContain('\n  "item2500",\n');
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });

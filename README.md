@@ -124,7 +124,7 @@ model ◀──── returned value only ──┘
 
 1. At startup, code-mode reads the layers and connects proxied servers lazily, on first use.
 2. The tool description lists the API, your helpers and your saved scripts in a short form.
-3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut, and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
+3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut, the whole result stays in `state.last` for the next script to filter, and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
 4. After the first call to a proxied tool, `mcp.docs()` also shows the fields it returns. Only field names are cached, never values.
 
 ## Tools
@@ -144,6 +144,9 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
 | `search(words, {limit})` | Best matching tools of all servers, helpers and scripts, with signatures |
+| `fetch(url, init)` | Plain HTTP. No event streams |
+| `state` | Object kept between scripts of the same session, in memory |
+| `vars.get(name, fallback)` `vars.set(name, value, {scope})` `vars.all()` | Values shared by scripts, kept on disk in `vars.json` |
 | `mcp.<server>.<tool>(args)` `mcp.call` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |
 | `mcp.tools(server, filter)` | Names and descriptions; with a filter, input schemas too |
 | `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/`. Long lists without a filter give names only |
@@ -163,6 +166,7 @@ Everything specific to you is data, kept in a layer folder:
 | --- | --- |
 | `servers.json` | MCP servers to proxy, in the same shape as `mcpServers` |
 | `config.json` | Your settings, exposed to helpers and scripts as `config` |
+| `vars.json` | Written by `vars.set()`. Plain text: no secrets |
 | `lib/*.js` | Helpers: adapters that turn MCP or shell calls into plain functions |
 | `scripts/*.js` | Saved actions: function bodies with a comment header |
 
@@ -190,7 +194,7 @@ The model sees one line about each server: `description` in its entry, or the th
 ```js
 // lib/code-host.js
 export const docs = { myPRs: "myPRs({state?}) -> [{repo, number, title, url}] // my PRs" };
-export default ({ mcp, sh, fs, grep, config }) => ({
+export default ({ mcp, sh, fs, grep, fetch, vars, config }) => ({
   myPRs: async ({ state = "open" } = {}) => { /* reads config.codeHost */ },
 });
 ```

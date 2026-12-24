@@ -9,9 +9,10 @@ import { Script as Parser } from "node:vm";
 import { known, settle } from "./call.ts";
 import { killAll, newCtx, type RunCtx, runCtx } from "./context.ts";
 import { findUp, type Layer } from "./layers.ts";
-import { fs, grep, sh, sleep } from "./local.ts";
+import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
 import { type Doc, rank } from "./search.ts";
+import { createVars } from "./vars.ts";
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
@@ -93,6 +94,7 @@ export async function createRuntime(o: RuntimeOpts) {
   const maxOutput = o.maxOutput ?? Number(process.env.CODE_MODE_MAX_OUTPUT ?? 8000);
   const outDir = o.outDir ?? join(homedir(), ".cache/code-mode/out");
   const active = new Map<RunCtx, AbortController>();
+  const state: Record<string, unknown> = {}; // kept between runs, in memory: gone when the server stops
   const req = createRequire(join(process.cwd(), "noop.js"));
 
   function loadScripts(): Map<string, Script> {
@@ -117,6 +119,7 @@ export async function createRuntime(o: RuntimeOpts) {
     const git = findUp(".git");
     return o.project ?? join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
   }
+  const vars = createVars(o.layers, layerDir);
 
   function saveScript(s: SaveInput): string {
     if (!NAME_RE.test(s.name)) throw new Error(`invalid name "${s.name}": letters, digits, - and _`);
@@ -148,7 +151,7 @@ export async function createRuntime(o: RuntimeOpts) {
         const mod = await import(pathToFileURL(join(lib, f)).href);
         const made =
           typeof mod.default === "function"
-            ? await mod.default({ fs, sh, grep, mcp: o.mcp, path: pathMod, config: o.config })
+            ? await mod.default({ fs, sh, grep, fetch, mcp: o.mcp, vars, path: pathMod, config: o.config })
             : mod.default;
         for (const [k, v] of Object.entries(made ?? {})) {
           helpers[k] = v;
@@ -192,7 +195,7 @@ export async function createRuntime(o: RuntimeOpts) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
       ...helpers,
-      fs, sh, grep, sleep, console, search,
+      fs, sh, grep, sleep, fetch, console, vars, state, search,
       mcp: o.mcp,
       // Not in the docs: models trained on other code modes write tools.search and tools.<server>.<tool>.
       tools: new Proxy({}, { get: (_t, k) => (k === "search" ? search : o.mcp[k]) }),
@@ -307,7 +310,10 @@ export async function createRuntime(o: RuntimeOpts) {
       const file = spill(render((v) => fmt(v, 1)));
       // Keep the end too: errors and the last lines of a log are there.
       const tail = Math.floor(maxOutput / 4);
-      const where = file ? `full output in ${file}; grep or read it there, don't rerun` : "return less";
+      // The value itself is the cheapest way to look again: the next script filters it, nothing is read or parsed.
+      const whole = !error && result !== undefined && fmt(result).length > maxOutput / 2;
+      if (whole) state.last = result;
+      const where = [whole && "whole result in state.last: filter it in the next script, don't rerun", file && `full output in ${file}`].filter(Boolean).join("; ") || "return less";
       out = `${out.slice(0, maxOutput - tail)}\n…[${out.length - maxOutput} of ${out.length} chars cut; ${where}]…\n${out.slice(-tail)}`;
     }
     return { text: `${out}(${ms}ms)`, isError: !!error };

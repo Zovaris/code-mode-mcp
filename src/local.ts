@@ -139,3 +139,29 @@ export const grep = callable("grep", async (pattern: string, opts: GrepOpts = {}
     return m ? { file: m[1] ?? "", line: Number(m[2]), text: m[3] ?? "" } : { file: "", line: 0, text: l };
   });
 });
+
+// The runtime's own fetch, stopped with the script. The body is read here, so the
+// whole request is one call; an event stream may never end, so it is refused.
+type Saved = { status: number; statusText: string; headers: [string, string][]; url: string; body: string };
+const send = callable("fetch", async (url: string, init: RequestInit = {}): Promise<Saved> => {
+  const signals = [currentSignal(), init.signal].filter((s) => !!s) as AbortSignal[];
+  const res = await globalThis.fetch(url, { ...init, signal: signals.length ? AbortSignal.any(signals) : undefined });
+  if (res.headers.get("content-type")?.includes("text/event-stream")) {
+    await res.body?.cancel();
+    throw new Error("fetch: event streams are not supported; use sh with curl --max-time");
+  }
+  const body = Buffer.from(await res.arrayBuffer()).toString("base64");
+  return { status: res.status, statusText: res.statusText, headers: [...res.headers], url: res.url, body };
+}, (_url, init) => (/^(get|head)$/i.test(init?.method ?? "GET") ? "read" : "once"));
+
+export async function fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+  const to = await input;
+  const own = to instanceof Request
+    ? { method: to.method, headers: Object.fromEntries(to.headers), body: to.body ? await to.arrayBuffer() : undefined, signal: to.signal }
+    : {};
+  const r = await send(to instanceof Request ? to.url : String(to), { ...own, ...init });
+  const body = [204, 205, 304].includes(r.status) ? null : Buffer.from(r.body, "base64");
+  const res = new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+  Object.defineProperty(res, "url", { value: r.url });
+  return res;
+}
