@@ -58,6 +58,7 @@ export type ServerCfg = {
   cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  description?: string; // one line for the model: what this server is for
 };
 
 export const loadServers = (layers: Layer[]): Record<string, ServerCfg> =>

@@ -23,8 +23,8 @@ process.on("unhandledRejection", (e) => console.error(`code-mode: unhandled reje
 const { layers, home, project } = resolveLayers();
 const config = loadConfig(layers);
 const serverCfgs = loadServers(layers);
-const { mcp, closeAll } = createMcp(serverCfgs, { version: VERSION });
-const rt = await createRuntime({ layers, home, project, config, mcp });
+const { mcp, closeAll, about, toolDocs } = createMcp(serverCfgs, { version: VERSION });
+const rt = await createRuntime({ layers, home, project, config, mcp, toolDocs });
 
 const cli = process.argv[2];
 if (cli === "eval" || cli === "run" || cli === "scripts") {
@@ -45,7 +45,7 @@ if (cli === "eval" || cli === "run" || cli === "scripts") {
 }
 
 const servers = Object.keys(serverCfgs);
-const MCP_LIST = servers.length ? servers.join(", ") : "(none configured)";
+const MCP_LIST = servers.length ? servers.map((s) => (about(s) ? `${s} (${about(s)})` : s)).join(", ") : "(none configured)";
 const startupScripts = [...rt.loadScripts().values()].map(scriptSig);
 // Kept short on purpose: it is paid in every session. Full signatures live behind help() and mcp.docs().
 const shortDoc = (d: string) => {
@@ -56,11 +56,11 @@ const shortDoc = (d: string) => {
 const DESCRIPTION = `MAIN TOOL for finding things out and for multi-step work. Runs a JS async function body; only what you \`return\` enters your context. Every separate tool call re-reads the whole conversation, so plan ahead and put all the steps you can foresee in ONE script: explore + search + read the matches, run a command and filter its output, loop over items, call MCP tools.
 Use direct tools only to edit files, to read one file you need in full, or for one shell command with short output.
 Return just the fields or lines you need. Over ${rt.maxOutput} chars the output is cut and saved to a file.
-API (all async): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); mcp.docs(server,"kw") -> signatures with returned fields, check it when unsure; scripts.run(name,args); help("kw") -> helper/script signatures; config; args; console.log; sleep; path; require.
+API (all async): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; scripts.run(name,args); config; args; console.log; sleep; path; require.
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
 Repeated action or user asks to save one -> save_script; keep specifics in args/config.`;
 
-const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${MCP_LIST}.`;
+const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${servers.join(", ") || "(none)"}.`;
 
 const server = new McpServer({ name: "code-mode", version: VERSION }, { instructions: INSTRUCTIONS });
 

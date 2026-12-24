@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { killAll, type RunCtx, runCtx } from "./context.ts";
 import { findUp, type Layer } from "./layers.ts";
 import { fs, grep, sh, sleep } from "./local.ts";
+import { NOTHING } from "./mcp.ts";
+import { type Doc, rank } from "./search.ts";
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
@@ -59,6 +61,7 @@ export type RuntimeOpts = {
   project?: string;
   config: Record<string, any>;
   mcp: any;
+  toolDocs?: () => Promise<{ docs: Doc[]; failed: string[] }>;
   maxOutput?: number;
   outDir?: string;
 };
@@ -133,6 +136,16 @@ export async function createRuntime(o: RuntimeOpts) {
   }
   const helperDocs = [...helperDocMap.values()];
 
+  // Everything callable: tools of every MCP server, helpers and saved scripts.
+  async function search(query: string, opts: { limit?: number } = {}): Promise<string> {
+    const { docs, failed } = (await o.toolDocs?.()) ?? { docs: [], failed: [] };
+    const own: Doc[] = [
+      ...helperDocs.map((d): Doc => ({ text: d, fields: [[d.split("(")[0] ?? "", 4], [d, 1]] })),
+      ...[...loadScripts().values()].map((s): Doc => ({ text: `scripts.run: ${scriptSig(s)}`, fields: [[s.name, 4], [s.description, 1]] })),
+    ];
+    return [...rank([...own, ...docs], query, opts.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
+  }
+
   // In its own block, so a script may declare a name the API already uses (`const path = ...`).
   const compile = (names: string[], code: string) => new AsyncFunction(...names, `{${code}\n}`);
 
@@ -140,8 +153,10 @@ export async function createRuntime(o: RuntimeOpts) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
       ...helpers,
-      fs, sh, grep, sleep, console,
+      fs, sh, grep, sleep, console, search,
       mcp: o.mcp,
+      // Not in the docs: models trained on other code modes write tools.search and tools.<server>.<tool>.
+      tools: new Proxy({}, { get: (_t, k) => (k === "search" ? search : o.mcp[k]) }),
       config: o.config,
       cwd: process.cwd(),
       path: pathMod,

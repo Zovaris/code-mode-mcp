@@ -38,6 +38,7 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 - **Layered config.** A global layer plus a per-project layer. Nothing company-specific lives in the code.
 - **Secrets out of files.** Use `${env:VAR}` and `${cmd:...}` in server env and headers.
 - **Runs anywhere.** `npx` with Node 20+, or a standalone binary with no runtime at all.
+- **Search.** `search("words")` ranks the tools of every server, your helpers and your scripts.
 - **Never left running.** A script that times out or returns is cancelled, and every process it started is killed.
 
 > [!WARNING]
@@ -141,6 +142,7 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `fs.read(path, {offset, limit})` `fs.write` `fs.edit(path, old, new, {all})` `fs.exists` `fs.glob(pattern)` | Files |
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
+| `search(words, {limit})` | Best matching tools of all servers, helpers and scripts, with signatures |
 | `mcp.<server>.<tool>(args)` `mcp.call` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |
 | `mcp.tools(server, filter)` | Names and descriptions; with a filter, input schemas too |
 | `mcp.docs(server, filter)` | One-line signatures with the returned fields, cached in `~/.cache/code-mode/`. Long lists without a filter give names only |
@@ -177,6 +179,8 @@ There are two layers. The global one is `~/.config/code-mode/` (or `$CODE_MODE_H
   }
 }
 ```
+
+The model sees one line about each server: `description` in its entry, or the things its tools are about, once it has been used.
 
 ### Helpers
 
