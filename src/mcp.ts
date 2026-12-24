@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -14,7 +14,11 @@ import { mergeShape, type Shape, shapeOf, showShape } from "./shape.ts";
 // "${env:VAR}" reads the environment.
 export function expand(v: string): string {
   return v
-    .replace(/\$\{env:([^}]+)\}/g, (_m, k) => process.env[k] ?? "")
+    .replace(/\$\{env:([^}]+)\}/g, (_m, k) => {
+      const value = process.env[k];
+      if (value === undefined) throw new Error(`environment variable ${k} is not set (it is used in servers.json)`);
+      return value;
+    })
     .replace(/\$\{cmd:([^}]+)\}/g, (_m, cmd) => {
       try {
         return execFileSync("/bin/bash", ["-lc", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -26,7 +30,7 @@ export function expand(v: string): string {
 const expandAll = (o?: Record<string, string>) => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, expand(v)]));
 
 export function unwrap(res: any): any {
-  if (res?.structuredContent !== undefined) return res.structuredContent;
+  if (res?.structuredContent !== undefined && !res.isError) return res.structuredContent;
   const vals = (res?.content ?? []).map((p: any) => {
     if (p.type !== "text") return p;
     try {
@@ -41,6 +45,7 @@ export function unwrap(res: any): any {
 }
 
 type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
+const LIST_TTL = 86_400_000; // servers add and rename tools
 const MAX_DOCS = 4000; // unfiltered docs longer than this become a list of names
 const MAX_RETURNS = 600;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -129,11 +134,33 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
   async function toolList(server: string, refresh = false): Promise<CachedTool[]> {
     const file = cacheFile(server);
     const cached = refresh ? undefined : readCache(file);
-    if (cached) return cached;
+    if (cached && Date.now() - statSync(file).mtimeMs < LIST_TTL) return cached;
     checkCancelled();
-    const res = await (await client(server)).listTools();
-    const tools = res.tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema }));
-    writeCache(file, tools);
+    try {
+      const tools = (await listAll(server)).map((t) => ({
+        name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema,
+      }));
+      writeCache(file, tools);
+      return tools;
+    } catch (e) {
+      if (cached) return cached; // an old list is better than none
+      throw e;
+    }
+  }
+
+  // Servers with many tools send them in pages.
+  async function listAll(server: string) {
+    const c = await client(server);
+    const tools = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await c.listTools(cursor ? { cursor } : undefined);
+      tools.push(...page.tools);
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) break; // a server that repeats its cursor would loop forever
+      if (cursor) seen.add(cursor);
+    } while (cursor);
     return tools;
   }
 
@@ -196,7 +223,7 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     // Input schemas are big, so they come only with a filter.
     async tools(server: string, filter?: string) {
       checkCancelled();
-      const { tools } = await (await client(server)).listTools();
+      const tools = await listAll(server);
       if (!filter) return tools.map((t) => ({ name: t.name, description: firstLine(t.description ?? "") }));
       return tools
         .filter((t) => matches(t, filter))
