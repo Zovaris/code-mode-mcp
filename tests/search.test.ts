@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { createMcp } from "../src/mcp.ts";
-import { rank } from "../src/search.ts";
+import { found, rank } from "../src/search.ts";
 import { makeRuntime, result, tmp, writeTree } from "./helpers.ts";
 
 const fixture = (f: string) => ({ command: process.execPath, args: [join(import.meta.dir, "fixtures", f)] });
@@ -53,4 +53,9 @@ test("the tool whose name is what was asked comes first, however much others rep
   expect(first("list_issue")).toBe("ListIssues");
   expect(first("issue labels")).toBe("ListIssueLabels");
   expect(first("create issue")).toBe("CreateIssue");
+});
+
+test("the first result is whole and the others short", () => {
+  const doc = (name: string) => ({ text: `${name} whole`, short: `${name} short`, fields: [[name, 4]] as [string, number][] });
+  expect(found([doc("ListIssueLabels"), doc("ListIssues")], "list issues")).toEqual(["ListIssues whole", "ListIssueLabels short"]);
 });

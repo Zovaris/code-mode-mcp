@@ -3,7 +3,10 @@ export const words = (s: string) =>
   s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => w.replace(/s$/, ""));
 
 // The first field is the name.
-export type Doc = { text: string; fields: [text: string, weight: number][] };
+export type Doc = { text: string; short?: string; fields: [text: string, weight: number][] };
+
+// The best match whole, so using it needs no other call; the rest short, to choose from.
+export const found = (docs: Doc[], query: string, limit = 8) => rank(docs, query, limit).map((d, i) => (i ? (d.short ?? d.text) : d.text));
 
 // BM25 with weighted fields: a word in a tool's name counts more than one in its description, and
 // words most tools share ("list", "get") count little.

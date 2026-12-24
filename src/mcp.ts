@@ -10,7 +10,7 @@ import { callable, settle } from "./call.ts";
 import { checkCancelled, currentSignal } from "./context.ts";
 import type { Effect } from "./journal.ts";
 import type { ServerCfg } from "./layers.ts";
-import { type Doc, rank, words } from "./search.ts";
+import { type Doc, found, words } from "./search.ts";
 import { mergeShape, type Shape, shapeOf, showShape } from "./shape.ts";
 
 // Secrets stay out of the config: "${cmd:security find-generic-password ...}" runs a command,
@@ -51,7 +51,8 @@ type CachedTool = { name: string; description: string; inputSchema: any; outputS
 const LIST_TTL = 86_400_000; // servers add and rename tools
 const MAX_DOCS = 4000; // unfiltered docs longer than this become a list of names
 const MAX_RETURNS = 600;
-const MAX_FOUND = 700;
+const MAX_FOUND = 4000;
+const MAX_SHORT = 300;
 export const NOTHING = "nothing found; try other words, or mcp.servers() and mcp.docs(server)";
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const firstLine = (s: string) => (s.split(/\n|(?<=\.)\s/)[0] ?? "").slice(0, 100);
@@ -248,9 +249,11 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
           const at = /^[A-Za-z_$][\w$]*$/.test(server) ? `mcp.${server}.` : `mcp[${JSON.stringify(server)}].`;
           return (await toolList(server)).map((t): Doc => {
             const full = signature(t, shapes);
-            const cut = full.length > MAX_FOUND ? `${full.slice(0, MAX_FOUND)}… (all: mcp.docs("${server}", "${t.name}"))` : full;
+            const line = (max: number) =>
+              `${at}${full.length > max ? `${full.slice(0, max)}… (all: mcp.docs("${server}", "${t.name}"))` : full} // ${firstLine(t.description)}`;
             return {
-              text: `${at}${cut} // ${firstLine(t.description)}`,
+              text: line(MAX_FOUND),
+              short: line(MAX_SHORT),
               fields: [[t.name, 4], [server, 2], [Object.keys(t.inputSchema?.properties ?? {}).join(" "), 1], [t.description, 1]],
             };
           });
@@ -293,7 +296,7 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     // Ranked tools of every server, as ready-to-call signatures.
     async search(query: string, o: { limit?: number } = {}) {
       const { docs, failed } = await toolDocs();
-      return [...rank(docs, await settle(query), o.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
+      return [...found(docs, await settle(query), o.limit), ...failed].join("\n") || NOTHING;
     },
     // Compact TS-like signatures, cached on disk so reading them needs no connection.
     async docs(server: string, filter?: string, o: { refresh?: boolean } = {}) {
