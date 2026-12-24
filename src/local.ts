@@ -55,7 +55,7 @@ export const sleep = callable("sleep", (ms: number) =>
     }, { once: true });
   }));
 
-// A default limit the script did not ask for must be told, or its counts are wrong.
+// High, because a list costs no context until the script returns it. A default limit the script did not ask for must be told, or its counts are wrong.
 function cut<T>(name: string, all: T[], limit: number | undefined, standard: number): T[] {
   if (limit === undefined && all.length > standard) warn(`${name} returned the first ${standard} of ${all.length}; pass {limit} for more`);
   return all.slice(0, limit ?? standard);
@@ -96,7 +96,7 @@ export const fs = {
       dot: true,
       ignore: ["**/node_modules/**", "**/.git/**"],
     });
-    return cut("fs.glob", files.sort(), opts.limit, 1000);
+    return cut("fs.glob", files.sort(), opts.limit, 20_000);
   }),
 };
 
@@ -132,7 +132,7 @@ export const grep = callable("grep", async (pattern: string, opts: GrepOpts = {}
     .split("\n")
     .filter(Boolean)
     .map((l) => l.replace(/^\.\//, "").replace(`${process.cwd()}/`, ""));
-  const lines = cut("grep", all, opts.limit, 500);
+  const lines = cut("grep", all, opts.limit, 10_000);
   if (opts.filesOnly) return lines;
   return lines.map((l) => {
     const m = l.match(/^(.*?):(\d+):(.*)$/);
