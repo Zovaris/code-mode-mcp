@@ -40,6 +40,7 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 - **Runs anywhere.** `npx` with Node 20+, or a standalone binary with no runtime at all.
 - **Search.** `search("words")` ranks the tools of every server, your helpers and your scripts.
 - **Web.** Ask a page if it mentions something and get the selector, or try an API with shared headers.
+- **Images.** A screenshot from an MCP tool or a file is shown to the model as an image.
 - **Background.** A long script gives an id and the session goes on.
 - **Resume.** A script that was cut or failed continues without repeating the calls it finished.
 - **Says what went wrong.** Calls without `await`, lists that were cut and what already ran before a failure are reported.
@@ -155,6 +156,7 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `page.text({selector, markdown, max})` | Readable text |
 | `web.api(url, {method, headers, query, json, body, timeout, expect})` | Tries an API → `{ok, status, ms, url, headers, body}` |
 | `fetch(url, init)` | Plain HTTP. No event streams |
+| `image(path or bytes)` | An image to return, so the model sees it. PNG, JPEG, GIF or WebP up to about 3.7 MB |
 | `state` | Object kept between scripts of the same session, in memory |
 | `vars.get(name, fallback)` `vars.set(name, value, {scope})` `vars.all()` | Values shared by scripts, kept on disk in `vars.json` |
 | `mcp.<server>.<tool>(args)` `mcp.call` `mcp.servers()` | Proxied MCP servers. Returns parsed JSON; a wrong tool name or argument fails with the right signature |

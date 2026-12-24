@@ -12,6 +12,7 @@ import { Journal } from "./journal.ts";
 import { findUp, type Layer } from "./layers.ts";
 import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
+import { type ImageBlock, image, lifter } from "./media.ts";
 import { type Doc, rank } from "./search.ts";
 import { setTrust } from "./trust.ts";
 import { createVars } from "./vars.ts";
@@ -20,11 +21,13 @@ import { createWeb, redact } from "./web.ts";
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 // JSON drops or empties what it does not know (Set, Map, Error, Response, bigint): say what they held.
-function plain(v: any, above: unknown[] = []): any {
+function plain(v: any, above: unknown[] = [], lift?: (v: any) => string | undefined): any {
   if (typeof v === "bigint") return String(v);
   if (v === null || typeof v !== "object") return v;
   if (above.includes(v)) return "[circular]";
-  const deeper = (x: unknown) => plain(x, [...above, v]);
+  const lifted = lift?.(v);
+  if (lifted) return lifted;
+  const deeper = (x: unknown) => plain(x, [...above, v], lift);
   if (Array.isArray(v)) return v.map(deeper);
   if (typeof v.toJSON === "function" && !ArrayBuffer.isView(v)) return deeper(v.toJSON());
   if (v instanceof Error) return deeper(Object.assign({ name: v.name, message: v.message }, v, v.cause === undefined ? {} : { cause: v.cause }));
@@ -93,7 +96,7 @@ export type RuntimeOpts = {
 };
 
 export type RunOpts = { resume?: string; rerun?: boolean };
-export type RunResult = { text: string; isError: boolean };
+export type RunResult = { text: string; isError: boolean; images?: ImageBlock[] };
 type Job = { id: string; at: number; ctx: RunCtx; ac: AbortController; logs: string[]; end: Promise<RunResult>; result?: RunResult };
 
 export async function createRuntime(o: RuntimeOpts) {
@@ -211,7 +214,7 @@ export async function createRuntime(o: RuntimeOpts) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
       ...helpers,
-      fs, sh, grep, sleep, fetch, web, console, vars, state, search,
+      fs, sh, grep, sleep, fetch, web, image, console, vars, state, search,
       mcp: o.mcp,
       // Not in the docs: models trained on other code modes write tools.search and tools.<server>.<tool>.
       tools: new Proxy({}, { get: (_t, k) => (k === "search" ? search : o.mcp[k]) }),
@@ -242,14 +245,14 @@ export async function createRuntime(o: RuntimeOpts) {
 
   // Output over the limit goes to a file, so the model can look into it instead of running the script again.
   // Private to the user (it may hold anything a script read) and removed after a day.
-  function spill(full: string, name = randomUUID().slice(0, 8)): string | undefined {
+  function spill(full: string | Uint8Array, name = randomUUID().slice(0, 8), ext = "txt"): string | undefined {
     try {
       mkdirSync(outDir, { recursive: true, mode: 0o700 });
       for (const f of readdirSync(outDir)) {
         const p = join(outDir, f);
         if (Date.now() - (statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 86_400_000) rmSync(p, { force: true });
       }
-      const file = join(outDir, `${name}.txt`);
+      const file = join(outDir, `${name}.${ext}`);
       writeFileSync(file, full, { mode: 0o600 });
       return file;
     } catch (e) {
@@ -342,6 +345,7 @@ export async function createRuntime(o: RuntimeOpts) {
     let stopped = false;
     const t0 = performance.now();
     let result: unknown;
+    let shown: unknown; // the result as the model sees it
     let error: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -396,9 +400,17 @@ export async function createRuntime(o: RuntimeOpts) {
     const notes =
       (error && did.length ? `--- already ran (do not repeat blindly) ---\n${did.join("\n")}\n` : "") +
       (ctx.warnings.size ? `--- warnings ---\n${[...ctx.warnings].slice(0, 10).join("\n")}\n` : "");
+    const { images, lift } = lifter((bytes, ext) => spill(bytes, undefined, ext));
+    if (!error && result !== null && typeof result === "object" && !(result instanceof Error)) {
+      try {
+        shown = plain(result, [], lift);
+      } catch {
+        shown = result; // fmt has its own fallback
+      }
+    } else shown = result;
     const render = (show: (v: unknown) => string) => redact(
       (logs.length ? `--- logs ---\n${logs.join("\n")}\n` : "") +
-      (error ? `--- error ---\n${error}\n` : `--- result ---\n${result === undefined ? "(undefined)" : show(result)}\n`) +
+      (error ? `--- error ---\n${error}\n` : `--- result ---\n${shown === undefined ? "(undefined)" : show(shown)}\n`) +
       notes);
     let out = render((v) => fmt(v));
     if (out.length > maxOutput) {
@@ -407,12 +419,12 @@ export async function createRuntime(o: RuntimeOpts) {
       // Keep the end too: errors and the last lines of a log are there.
       const tail = Math.floor(maxOutput / 4);
       // The value itself is the cheapest way to look again: the next script filters it, nothing is read or parsed.
-      const whole = !error && result !== undefined && fmt(result).length > maxOutput / 2;
+      const whole = !error && result !== undefined && fmt(shown).length > maxOutput / 2;
       if (whole) state.last = result;
       const where = [whole && "whole result in state.last: filter it in the next script, don't rerun", file && `full output in ${file}`].filter(Boolean).join("; ") || "return less";
       out = `${out.slice(0, maxOutput - tail)}\n…[${out.length - maxOutput} of ${out.length} chars cut; ${where}]…\n${out.slice(-tail)}`;
     }
-    return { text: `${out}${resume}(${ms}ms)`, isError: !!error };
+    return { text: `${out}${resume}(${ms}ms)`, isError: !!error, images };
   }
 
   // The client is closing the server: stop every run, so no process is left behind.

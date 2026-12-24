@@ -8,7 +8,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, loadServers, resolveLayers } from "./layers.ts";
 import { createMcp } from "./mcp.ts";
-import { createRuntime, scriptSig } from "./runtime.ts";
+import { createRuntime, type RunResult, scriptSig } from "./runtime.ts";
 import { contents, setTrust } from "./trust.ts";
 
 const VERSION: string = pkg.version;
@@ -84,13 +84,15 @@ const shortDoc = (d: string) => {
 const DESCRIPTION = `MAIN TOOL for finding things out and for multi-step work. Runs a JS async function body; only what you \`return\` enters your context. Every separate tool call re-reads the whole conversation, so plan ahead and put all the steps you can foresee in ONE script: explore + search + read the matches, run a command and filter its output, loop over items, call MCP tools.
 Use direct tools only to edit files, to read one file you need in full, or for one shell command with short output.
 Return just the fields or lines you need. Over ${rt.maxOutput} chars the output is cut; the whole result stays in state.last for the next script, and in a file.
-API (all async: await every call): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; web.page(url) -> page with find(text|regex) -> [{selector,text}], all(css) -> [{selector,text,attrs}], text({selector,markdown,max}): use it to look in a web page; web.api(url,{method,headers,query,json,expect}) -> {ok,status,ms,headers,body}, header values may hold ${"${var:NAME}"} (vars) or ${"${env:NAME}"} (secrets); fetch; state.x = v (kept for later scripts of this session); vars.get(name) vars.set(name,value) (kept on disk, no secrets); scripts.run(name,args); config; args; console.log; sleep; path; require.
+API (all async: await every call): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; web.page(url) -> page with find(text|regex) -> [{selector,text}], all(css) -> [{selector,text,attrs}], text({selector,markdown,max}): use it to look in a web page; web.api(url,{method,headers,query,json,expect}) -> {ok,status,ms,headers,body}, header values may hold ${"${var:NAME}"} (vars) or ${"${env:NAME}"} (secrets); fetch; image(path|bytes) -> return it to see it (images returned by MCP tools are shown too); state.x = v (kept for later scripts of this session); vars.get(name) vars.set(name,value) (kept on disk, no secrets); scripts.run(name,args); config; args; console.log; sleep; path; require.
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
 Repeated action or user asks to save one -> save_script; keep specifics in args/config.
 Long scripts go on in the background after a minute (or at once with background: true) and you get an id for script_status. A script that failed or was cut may give a resume id: use it instead of starting over.
 Put long text or text with backticks in args, not inside the code.${UNTRUSTED}`;
 
 const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${servers.join(", ") || "(none)"}.`;
+
+const answer = ({ text, isError, images = [] }: RunResult) => ({ content: [{ type: "text" as const, text }, ...images], isError });
 
 const server = new McpServer({ name: "code-mode", version: VERSION }, { instructions: INSTRUCTIONS });
 
@@ -113,8 +115,7 @@ server.registerTool(
   async ({ code, script, args, timeout_ms, background, resume, rerun_interrupted }) => {
     if (resume ? script : !code === !script) return { content: [{ type: "text", text: "pass exactly one of code or script, or resume (with code only to replace the script)" }], isError: true };
     const body = script ? `return await scripts.run(${JSON.stringify(script)}, args);` : code;
-    const { text, isError } = await rt.runOrDetach(body, timeout_ms ?? 600_000, args, { resume, rerun: rerun_interrupted }, background ? 0 : 60_000);
-    return { content: [{ type: "text", text }], isError };
+    return answer(await rt.runOrDetach(body, timeout_ms ?? 600_000, args, { resume, rerun: rerun_interrupted }, background ? 0 : 60_000));
   },
 );
 
@@ -129,8 +130,7 @@ server.registerTool(
     },
   },
   async ({ id, wait_ms, cancel }) => {
-    const { text, isError } = await rt.status(id, { waitMs: wait_ms, cancel });
-    return { content: [{ type: "text", text }], isError };
+    return answer(await rt.status(id, { waitMs: wait_ms, cancel }));
   },
 );
 
