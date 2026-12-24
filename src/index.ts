@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// code-mode-mcp: one MCP tool, `run_script`, that runs model-written JavaScript against a small
+// code-mode-mcp: an MCP server whose main tool, `run_script`, runs model-written JavaScript against a small
 // API (files, grep, shell, other MCP servers). Many tool calls become one script; only the
 // returned value reaches the model. Works with any MCP client. No sandbox: local use only.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -17,14 +17,13 @@ if (process.argv.includes("--version") || process.argv.includes("-v")) {
   process.exit(0);
 }
 
-// A script can leave a promise floating; once its run is cancelled that promise rejects. Log it, never crash.
-process.on("unhandledRejection", (e) => console.error(`code-mode: unhandled rejection: ${e}`));
-
 const { layers, home, project } = resolveLayers();
 const config = loadConfig(layers);
 const serverCfgs = loadServers(layers);
 const { mcp, closeAll, about, toolDocs } = createMcp(serverCfgs, { version: VERSION });
 const rt = await createRuntime({ layers, home, project, config, mcp, toolDocs });
+// A script can leave a promise floating. Tell the model, never crash.
+process.on("unhandledRejection", rt.onUnhandled);
 
 const cli = process.argv[2];
 if (cli === "eval" || cli === "run" || cli === "scripts") {
@@ -56,9 +55,10 @@ const shortDoc = (d: string) => {
 const DESCRIPTION = `MAIN TOOL for finding things out and for multi-step work. Runs a JS async function body; only what you \`return\` enters your context. Every separate tool call re-reads the whole conversation, so plan ahead and put all the steps you can foresee in ONE script: explore + search + read the matches, run a command and filter its output, loop over items, call MCP tools.
 Use direct tools only to edit files, to read one file you need in full, or for one shell command with short output.
 Return just the fields or lines you need. Over ${rt.maxOutput} chars the output is cut and saved to a file.
-API (all async): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; scripts.run(name,args); config; args; console.log; sleep; path; require.
+API (all async: await every call): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; scripts.run(name,args); config; args; console.log; sleep; path; require.
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
-Repeated action or user asks to save one -> save_script; keep specifics in args/config.`;
+Repeated action or user asks to save one -> save_script; keep specifics in args/config.
+Put long text or text with backticks in args, not inside the code.`;
 
 const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${servers.join(", ") || "(none)"}.`;
 
@@ -109,5 +109,18 @@ server.registerTool(
     }
   },
 );
+
+// Closing the client ends its runs and their processes.
+let stopping = false;
+const stop = () => {
+  if (stopping) return;
+  stopping = true;
+  rt.stopAll();
+  process.exit(0);
+};
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+process.on("SIGHUP", stop);
+process.stdin.on("end", stop);
 
 await server.connect(new StdioServerTransport());

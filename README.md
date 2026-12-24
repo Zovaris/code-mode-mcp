@@ -39,6 +39,7 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 - **Secrets out of files.** Use `${env:VAR}` and `${cmd:...}` in server env and headers.
 - **Runs anywhere.** `npx` with Node 20+, or a standalone binary with no runtime at all.
 - **Search.** `search("words")` ranks the tools of every server, your helpers and your scripts.
+- **Says what went wrong.** Calls without `await`, lists that were cut and what already ran before a failure are reported.
 - **Never left running.** A script that times out or returns is cancelled, and every process it started is killed.
 
 > [!WARNING]
@@ -123,7 +124,7 @@ model ◀──── returned value only ──┘
 
 1. At startup, code-mode reads the layers and connects proxied servers lazily, on first use.
 2. The tool description lists the API, your helpers and your saved scripts in a short form.
-3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
+3. The script runs as an async function body. Logs and the return value come back. Over `CODE_MODE_MAX_OUTPUT` the middle is cut, and the full output is saved to a private file in `~/.cache/code-mode/out/`, removed after a day.
 4. After the first call to a proxied tool, `mcp.docs()` also shows the fields it returns. Only field names are cached, never values.
 
 ## Tools
@@ -151,6 +152,8 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `config` `args` `console.log` `sleep(ms)` `path` `require` | Utilities |
 
 `run_script` stops at `timeout_ms` (120 s by default). When a script times out or returns, pending calls reject, later calls throw, and its shell processes, including their children, are killed.
+
+Promises you forget to await are resolved in the arguments of these functions and in the returned value.
 
 ## Configuration
 

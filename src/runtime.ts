@@ -5,7 +5,9 @@ import { homedir } from "node:os";
 import * as pathMod from "node:path";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { killAll, type RunCtx, runCtx } from "./context.ts";
+import { Script as Parser } from "node:vm";
+import { known, settle } from "./call.ts";
+import { killAll, newCtx, type RunCtx, runCtx } from "./context.ts";
 import { findUp, type Layer } from "./layers.ts";
 import { fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
@@ -13,10 +15,29 @@ import { type Doc, rank } from "./search.ts";
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
-export function fmt(v: unknown): string {
+// JSON drops or empties what it does not know (Set, Map, Error, Response, bigint): say what they held.
+function plain(v: any, above: unknown[] = []): any {
+  if (typeof v === "bigint") return String(v);
+  if (v === null || typeof v !== "object") return v;
+  if (above.includes(v)) return "[circular]";
+  const deeper = (x: unknown) => plain(x, [...above, v]);
+  if (Array.isArray(v)) return v.map(deeper);
+  if (typeof v.toJSON === "function" && !ArrayBuffer.isView(v)) return deeper(v.toJSON());
+  if (v instanceof Error) return deeper(Object.assign({ name: v.name, message: v.message }, v, v.cause === undefined ? {} : { cause: v.cause }));
+  if (v instanceof Set) return [...v].map(deeper);
+  if (v instanceof Map) return [...v.keys()].every((k) => typeof k === "string") ? deeper(Object.fromEntries(v)) : [...v].map(deeper);
+  if (v instanceof Headers) return Object.fromEntries(v);
+  if (v instanceof Response) return { status: v.status, url: v.url, body: "[not read: use await response.json() or .text()]" };
+  if (v instanceof RegExp) return String(v);
+  if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) return `[${v.byteLength} bytes of binary data]`;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deeper(x)]));
+}
+
+export function fmt(v: unknown, indent?: number): string {
   if (typeof v === "string") return v;
+  if (v instanceof Error) return String(v);
   try {
-    return JSON.stringify(v) ?? String(v);
+    return JSON.stringify(plain(v), null, indent) ?? String(v);
   } catch {
     return String(v);
   }
@@ -66,9 +87,12 @@ export type RuntimeOpts = {
   outDir?: string;
 };
 
+export type RunResult = { text: string; isError: boolean };
+
 export async function createRuntime(o: RuntimeOpts) {
   const maxOutput = o.maxOutput ?? Number(process.env.CODE_MODE_MAX_OUTPUT ?? 8000);
   const outDir = o.outDir ?? join(homedir(), ".cache/code-mode/out");
+  const active = new Map<RunCtx, AbortController>();
   const req = createRequire(join(process.cwd(), "noop.js"));
 
   function loadScripts(): Map<string, Script> {
@@ -88,15 +112,16 @@ export async function createRuntime(o: RuntimeOpts) {
     return out;
   }
 
+  function layerDir(scope?: "global" | "project"): string {
+    if (scope !== "project") return o.home;
+    const git = findUp(".git");
+    return o.project ?? join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
+  }
+
   function saveScript(s: SaveInput): string {
     if (!NAME_RE.test(s.name)) throw new Error(`invalid name "${s.name}": letters, digits, - and _`);
     new AsyncFunction("args", s.code); // syntax check
-    let base = o.home;
-    if (s.scope === "project") {
-      const git = findUp(".git");
-      base = o.project ?? join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
-    }
-    const dir = join(base, "scripts");
+    const dir = join(layerDir(s.scope), "scripts");
     const file = join(dir, `${s.name}.js`);
     if (existsSync(file) && !s.overwrite) throw new Error(`script "${s.name}" exists at ${file}; pass overwrite: true to replace it`);
     const header = [
@@ -138,16 +163,30 @@ export async function createRuntime(o: RuntimeOpts) {
 
   // Everything callable: tools of every MCP server, helpers and saved scripts.
   async function search(query: string, opts: { limit?: number } = {}): Promise<string> {
+    known("search", opts, ["limit"]);
     const { docs, failed } = (await o.toolDocs?.()) ?? { docs: [], failed: [] };
     const own: Doc[] = [
       ...helperDocs.map((d): Doc => ({ text: d, fields: [[d.split("(")[0] ?? "", 4], [d, 1]] })),
       ...[...loadScripts().values()].map((s): Doc => ({ text: `scripts.run: ${scriptSig(s)}`, fields: [[s.name, 4], [s.description, 1]] })),
     ];
-    return [...rank([...own, ...docs], query, opts.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
+    return [...rank([...own, ...docs], await settle(query), opts.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
   }
 
   // In its own block, so a script may declare a name the API already uses (`const path = ...`).
-  const compile = (names: string[], code: string) => new AsyncFunction(...names, `{${code}\n}`);
+  const compile = (names: string[], code: string, name = "script") => {
+    try {
+      return new AsyncFunction(...names, `{${code}\n}\n//# sourceURL=${name}.js`);
+    } catch (e) {
+      // That error does not say where. Parsing it as a file does (nothing is run here).
+      try {
+        new Parser(`(async () => {${code}\n})`, { filename: `${name}.js` });
+      } catch (at: any) {
+        const where = String(at?.stack ?? "").split("\n").slice(0, 3);
+        if (/\.js:\d+$/.test(where[0] ?? "")) throw new SyntaxError([at.message, ...where].join("\n"));
+      }
+      throw e;
+    }
+  };
 
   function buildApi(log: (...a: unknown[]) => void) {
     const console = { log, info: log, warn: log, error: log, debug: log };
@@ -172,7 +211,7 @@ export async function createRuntime(o: RuntimeOpts) {
       run: (name: string, args: Record<string, unknown> = {}) => {
         const s = loadScripts().get(name);
         if (!s) throw new Error(`unknown script "${name}". Saved: ${[...loadScripts().keys()].join(", ") || "(none)"}`);
-        return compile([...Object.keys(api), "args"], s.body)(...Object.values(api), args);
+        return compile([...Object.keys(api), "args"], s.body, s.name)(...Object.values(api), args);
       },
     };
     api.scripts = new Proxy(scriptsApi, {
@@ -201,12 +240,12 @@ export async function createRuntime(o: RuntimeOpts) {
   }
 
   // Runs a script body. On timeout or when the script returns, the run's signal aborts: pending
-  // API calls reject, later ones throw, and every process it spawned is killed. Nothing keeps
-  // running in the background after the result is returned.
-  async function run(code: string, timeoutMs: number, args: Record<string, unknown> = {}) {
+  // API calls reject, later ones throw, and every process it spawned is killed.
+  async function run(code: string, timeoutMs: number, args: Record<string, unknown> = {}): Promise<RunResult> {
     const logs: string[] = [];
     const ac = new AbortController();
-    const ctx: RunCtx = { signal: ac.signal, procs: new Set() };
+    const ctx = newCtx(ac.signal);
+    active.set(ctx, ac);
     const t0 = performance.now();
     let result: unknown;
     let error: string | undefined;
@@ -214,41 +253,58 @@ export async function createRuntime(o: RuntimeOpts) {
 
     await runCtx.run(ctx, async () => {
       const api = buildApi((...a: unknown[]) => {
-        if (!ac.signal.aborted) logs.push(a.map(fmt).join(" "));
+        if (!ac.signal.aborted) logs.push(a.map((x) => fmt(x)).join(" "));
       });
       try {
         const fn = compile([...Object.keys(api), "args"], code);
-        const pending = fn(...Object.values(api), args);
+        const pending = Promise.resolve(fn(...Object.values(api), args)).then((v) => settle(v));
         pending.catch(() => {}); // after a timeout its rejection is expected and must not crash the server
         result = await Promise.race([
           pending,
           new Promise((_, reject) => {
+            ac.signal.addEventListener("abort", () => reject(ac.signal.reason), { once: true });
             timer = setTimeout(() => {
               const e = new Error(`timeout after ${timeoutMs}ms; script cancelled and its processes killed`);
               ac.abort(e);
-              reject(e);
             }, timeoutMs);
           }),
         ]);
       } catch (e: any) {
         // The whole message (it may carry hints) plus where in the script it happened; frames of this server are noise.
-        const frames = String(e?.stack ?? "").split("\n").filter((l) => /^\s+at .*<anonymous>:\d+/.test(l)).slice(0, 2);
+        // The engine puts two lines before the script's first one.
+        const frames = String(e?.stack ?? "").split("\n").flatMap((l) => {
+          const m = e instanceof SyntaxError ? null : l.match(/^\s+at .*?([\w-]+\.js):(\d+):(\d+)\)?$/);
+          return m && !l.includes("/") ? [`    at ${m[1]}:${Number(m[2]) - 2}:${m[3]}`] : [];
+        }).slice(0, 2);
         error = [String(e), ...frames].join("\n");
       } finally {
         clearTimeout(timer);
+        await new Promise((done) => setImmediate(done)); // rejections nobody handled are announced after a tick
+        if (!error) {
+          for (const what of ctx.pending.values()) {
+            if (!what.startsWith("sleep(")) ctx.warnings.add(`${what} was cancelled: the script returned without awaiting it`);
+          }
+        }
+        for (const p of ctx.pending.keys()) p.catch(() => {});
         if (!ac.signal.aborted) ac.abort(new Error("script already returned; background work cancelled"));
         killAll(ctx);
+        active.delete(ctx);
       }
     });
 
     const ms = Math.round(performance.now() - t0);
+    const did = ctx.effects.slice(-10).map((e) => `${e.label}${e.done ? "" : " (did not finish; it may have had effect)"}`);
+    const notes =
+      (error && did.length ? `--- already ran (do not repeat blindly) ---\n${did.join("\n")}\n` : "") +
+      (ctx.warnings.size ? `--- warnings ---\n${[...ctx.warnings].slice(0, 10).join("\n")}\n` : "");
     const render = (show: (v: unknown) => string) =>
       (logs.length ? `--- logs ---\n${logs.join("\n")}\n` : "") +
-      (error ? `--- error ---\n${error}\n` : `--- result ---\n${result === undefined ? "(undefined)" : show(result)}\n`);
-    let out = render(fmt);
+      (error ? `--- error ---\n${error}\n` : `--- result ---\n${result === undefined ? "(undefined)" : show(result)}\n`) +
+      notes;
+    let out = render((v) => fmt(v));
     if (out.length > maxOutput) {
       // Indented in the file: one-line JSON is useless to grep or read by lines.
-      const file = spill(render((v) => (typeof v === "object" ? (JSON.stringify(v, null, 1) ?? fmt(v)) : fmt(v))));
+      const file = spill(render((v) => fmt(v, 1)));
       // Keep the end too: errors and the last lines of a log are there.
       const tail = Math.floor(maxOutput / 4);
       const where = file ? `full output in ${file}; grep or read it there, don't rerun` : "return less";
@@ -257,5 +313,20 @@ export async function createRuntime(o: RuntimeOpts) {
     return { text: `${out}(${ms}ms)`, isError: !!error };
   }
 
-  return { run, loadScripts, saveScript, helperDocs, maxOutput };
+  // The client is closing the server: stop every run, so no process is left behind.
+  function stopAll() {
+    for (const [ctx, ac] of active) {
+      ac.abort(new Error("the code-mode server stopped"));
+      killAll(ctx);
+    }
+  }
+
+  // A failed call the script did not await: without this it would answer as if all had worked.
+  function onUnhandled(e: any) {
+    const only = active.size === 1 ? [...active.keys()][0] : undefined;
+    if (only && !only.signal.aborted) only.warnings.add(`a call that was not awaited failed: ${e?.message ?? e}`);
+    else console.error(`code-mode: unhandled rejection: ${e}`);
+  }
+
+  return { run, onUnhandled, stopAll, loadScripts, saveScript, helperDocs, maxOutput };
 }

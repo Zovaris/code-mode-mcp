@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { callable, type Effect, settle } from "./call.ts";
 import { checkCancelled, currentSignal } from "./context.ts";
 import type { ServerCfg } from "./layers.ts";
 import { type Doc, rank, words } from "./search.ts";
@@ -45,7 +46,7 @@ export function unwrap(res: any): any {
   return out;
 }
 
-type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any };
+type CachedTool = { name: string; description: string; inputSchema: any; outputSchema?: any; annotations?: any };
 const LIST_TTL = 86_400_000; // servers add and rename tools
 const MAX_DOCS = 4000; // unfiltered docs longer than this become a list of names
 const MAX_RETURNS = 600;
@@ -138,7 +139,7 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     checkCancelled();
     try {
       const tools = (await listAll(server)).map((t) => ({
-        name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema,
+        name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, outputSchema: t.outputSchema, annotations: t.annotations,
       }));
       writeCache(file, tools);
       return tools;
@@ -218,6 +219,25 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
     return want.length > 0 && want.every((w) => have.includes(w));
   };
 
+  // Servers say which tools only read; without that, a call is taken as one that must not be repeated blindly.
+  const effectOf = (server: string, tool: string): Effect => {
+    const a = readCache(cacheFile(server))?.find?.((t: CachedTool) => t.name === tool)?.annotations;
+    return a?.readOnlyHint ? "read" : a?.idempotentHint ? "retry" : "once";
+  };
+  const callTool = callable("mcp", async (server: string, tool: string, args: Record<string, unknown>) => {
+    const c = await client(server);
+    let out: any;
+    try {
+      out = unwrap(await c.callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
+    } catch (e: any) {
+      if (currentSignal()?.aborted) throw e;
+      const message = String(e?.message ?? e);
+      throw new Error(`${server}.${tool}: ${message}${await hint(server, tool, message).catch(() => "")}`);
+    }
+    learn(server, tool, out);
+    return out;
+  }, (server, tool) => effectOf(server, tool));
+
   async function toolDocs(): Promise<{ docs: Doc[]; failed: string[] }> {
     const failed: string[] = [];
     const lists = await Promise.all(
@@ -267,23 +287,12 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
         .map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 300), input: t.inputSchema }));
     },
     async call(server: string, tool: string, args: Record<string, unknown> = {}) {
-      checkCancelled();
-      const c = await client(server);
-      let out: any;
-      try {
-        out = unwrap(await c.callTool({ name: tool, arguments: args }, undefined, { signal: currentSignal() }));
-      } catch (e: any) {
-        if (currentSignal()?.aborted) throw e;
-        const message = String(e?.message ?? e);
-        throw new Error(`${server}.${tool}: ${message}${await hint(server, tool, message).catch(() => "")}`);
-      }
-      learn(server, tool, out);
-      return out;
+      return callTool(server, tool, args);
     },
     // Ranked tools of every server, as ready-to-call signatures.
     async search(query: string, o: { limit?: number } = {}) {
       const { docs, failed } = await toolDocs();
-      return [...rank(docs, query, o.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
+      return [...rank(docs, await settle(query), o.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
     },
     // Compact TS-like signatures, cached on disk so reading them needs no connection.
     async docs(server: string, filter?: string, o: { refresh?: boolean } = {}) {
@@ -307,7 +316,7 @@ export function createMcp(serverCfgs: Record<string, ServerCfg>, opts: { version
       if (server in target) return target[server];
       return new Proxy({}, {
         get: (_t, tool: string | symbol) =>
-          typeof tool === "string" && tool !== "then" ? (args?: Record<string, unknown>) => api.call(server, tool, args) : undefined,
+          typeof tool === "string" && tool !== "then" && tool !== "toJSON" ? (args?: Record<string, unknown>) => api.call(server, tool, args) : undefined,
       });
     },
   });
