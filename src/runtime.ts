@@ -13,7 +13,7 @@ import { findUp, type Layer } from "./layers.ts";
 import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
 import { type ImageBlock, image, lifter } from "./media.ts";
-import { type Doc, rank } from "./search.ts";
+import { type Doc, found } from "./search.ts";
 import { setTrust } from "./trust.ts";
 import { createVars } from "./vars.ts";
 import { createWeb, redact } from "./web.ts";
@@ -191,7 +191,7 @@ export async function createRuntime(o: RuntimeOpts) {
       ...helperDocs.map((d): Doc => ({ text: d, fields: [[d.split("(")[0] ?? "", 4], [d, 1]] })),
       ...[...loadScripts().values()].map((s): Doc => ({ text: `scripts.run: ${scriptSig(s)}`, fields: [[s.name, 4], [s.description, 1]] })),
     ];
-    return [...rank([...own, ...docs], await settle(query), opts.limit ?? 8).map((d) => d.text), ...failed].join("\n") || NOTHING;
+    return [...found([...own, ...docs], await settle(query), opts.limit), ...failed].join("\n") || NOTHING;
   }
 
   // In its own block, so a script may declare a name the API already uses (`const path = ...`).

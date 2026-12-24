@@ -2,7 +2,11 @@
 export const words = (s: string) =>
   s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => w.replace(/s$/, ""));
 
-export type Doc = { text: string; fields: [text: string, weight: number][] };
+// The first field is the name.
+export type Doc = { text: string; short?: string; fields: [text: string, weight: number][] };
+
+// The best match whole, so using it needs no other call; the rest short, to choose from.
+export const found = (docs: Doc[], query: string, limit = 8) => rank(docs, query, limit).map((d, i) => (i ? (d.short ?? d.text) : d.text));
 
 // BM25 with weighted fields: a word in a tool's name counts more than one in its description, and
 // words most tools share ("list", "get") count little.
@@ -27,13 +31,16 @@ export function rank<T extends Doc>(docs: T[], query: string, limit: number): T[
     }),
   );
   return index
-    .map((d) => ({
-      doc: d.doc,
-      score: want.reduce((sum, w) => {
+    .map((d) => {
+      const bm25 = want.reduce((sum, w) => {
         const f = d.tf.get(w) ?? 0;
         return sum + ((idf.get(w) ?? 0) * f * 2.2) / (f + 1.2 * (0.25 + (0.75 * d.len) / avg));
-      }, 0),
-    }))
+      }, 0);
+      // How much of the name was asked for: "list issues" is ListIssues before ListIssueLabels.
+      const name = new Set(words(d.doc.fields[0]?.[0] ?? ""));
+      const share = want.filter((w) => name.has(w)).length / (name.size || 1);
+      return { doc: d.doc, score: bm25 * (1 + share * share) };
+    })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)

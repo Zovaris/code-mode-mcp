@@ -29,11 +29,11 @@ test("a failed call without await is reported", () => {
 
 test("a default limit that cut the list is reported", async () => {
   const dir = tmp();
-  writeTree(dir, Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`f${i}`, "hit\n"])));
+  writeTree(dir, { hits: "hit\n".repeat(10_001), ...Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`f${i}`, ""])) });
   const text = await run(`return [(await fs.glob("*", { cwd: "${dir}" })).length, (await grep("hit", { path: "${dir}" })).length]`);
-  expect(text).toContain("fs.glob returned the first 1000 of 1001");
-  expect(text).toContain("grep returned the first 500 of 1001");
-  expect(await run(`return (await fs.glob("*", { cwd: "${dir}", limit: 5 })).length`)).not.toContain("warnings");
+  expect(text).toContain("[1501,10000]");
+  expect(text).toContain("grep returned the first 10000 of 10001");
+  expect(await run(`return (await grep("hit", { path: "${dir}", limit: 5 })).length`)).not.toContain("warnings");
 });
 
 test("after a failure, what already ran is listed", async () => {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { createMcp } from "../src/mcp.ts";
+import { found, rank } from "../src/search.ts";
 import { makeRuntime, result, tmp, writeTree } from "./helpers.ts";
 
 const fixture = (f: string) => ({ command: process.execPath, args: [join(import.meta.dir, "fixtures", f)] });
@@ -37,4 +38,24 @@ test("a server is described by servers.json, or by what its tools are about", as
   await mcp.docs("b");
   expect(about("b")).toBe("release, host");
   await closeAll();
+});
+
+test("the tool whose name is what was asked comes first, however much others repeat the words", () => {
+  const tool = (name: string, about: string) => ({ text: name, fields: [[name, 4], [about, 1]] as [string, number][] });
+  const docs = [
+    tool("ListIssueLabels", "List issue labels. Issue labels list for an issue list."),
+    tool("ListIssueTemplates", "List issue templates of issues"),
+    tool("ListIssues", "Returns a page of results with filters, sorting, a cursor and many other options for the view"),
+    tool("CreateIssue", "Adds one"),
+  ];
+  const first = (q: string) => rank(docs, q, 1)[0]?.text;
+  expect(first("list issues")).toBe("ListIssues");
+  expect(first("list_issue")).toBe("ListIssues");
+  expect(first("issue labels")).toBe("ListIssueLabels");
+  expect(first("create issue")).toBe("CreateIssue");
+});
+
+test("the first result is whole and the others short", () => {
+  const doc = (name: string) => ({ text: `${name} whole`, short: `${name} short`, fields: [[name, 4]] as [string, number][] });
+  expect(found([doc("ListIssueLabels"), doc("ListIssues")], "list issues")).toEqual(["ListIssues whole", "ListIssueLabels short"]);
 });
