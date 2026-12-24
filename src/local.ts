@@ -140,8 +140,8 @@ export const grep = callable("grep", async (pattern: string, opts: GrepOpts = {}
   });
 });
 
-// The runtime's own fetch, stopped with the script. The body is read here, so the
-// whole request is one call; an event stream may never end, so it is refused.
+// The runtime's own fetch, stopped with the script. The body is read here so the response can be recorded;
+// an event stream may never end, so it is refused.
 type Saved = { status: number; statusText: string; headers: [string, string][]; url: string; body: string };
 const send = callable("fetch", async (url: string, init: RequestInit = {}): Promise<Saved> => {
   const signals = [currentSignal(), init.signal].filter((s) => !!s) as AbortSignal[];

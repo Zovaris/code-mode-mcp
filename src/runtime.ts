@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { Script as Parser } from "node:vm";
 import { known, settle } from "./call.ts";
 import { killAll, newCtx, type RunCtx, runCtx } from "./context.ts";
+import { Journal } from "./journal.ts";
 import { findUp, type Layer } from "./layers.ts";
 import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
@@ -88,11 +89,15 @@ export type RuntimeOpts = {
   outDir?: string;
 };
 
+export type RunOpts = { resume?: string; rerun?: boolean };
 export type RunResult = { text: string; isError: boolean };
+type Job = { id: string; at: number; ctx: RunCtx; ac: AbortController; logs: string[]; end: Promise<RunResult>; result?: RunResult };
 
 export async function createRuntime(o: RuntimeOpts) {
   const maxOutput = o.maxOutput ?? Number(process.env.CODE_MODE_MAX_OUTPUT ?? 8000);
   const outDir = o.outDir ?? join(homedir(), ".cache/code-mode/out");
+  const runsDir = join(pathMod.dirname(outDir), "runs");
+  const jobs = new Map<string, Job>();
   const active = new Map<RunCtx, AbortController>();
   const state: Record<string, unknown> = {}; // kept between runs, in memory: gone when the server stops
   const req = createRequire(join(process.cwd(), "noop.js"));
@@ -226,14 +231,14 @@ export async function createRuntime(o: RuntimeOpts) {
 
   // Output over the limit goes to a file, so the model can look into it instead of running the script again.
   // Private to the user (it may hold anything a script read) and removed after a day.
-  function spill(full: string): string | undefined {
+  function spill(full: string, name = randomUUID().slice(0, 8)): string | undefined {
     try {
       mkdirSync(outDir, { recursive: true, mode: 0o700 });
       for (const f of readdirSync(outDir)) {
         const p = join(outDir, f);
         if (Date.now() - (statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 86_400_000) rmSync(p, { force: true });
       }
-      const file = join(outDir, `${randomUUID().slice(0, 8)}.txt`);
+      const file = join(outDir, `${name}.txt`);
       writeFileSync(file, full, { mode: 0o600 });
       return file;
     } catch (e) {
@@ -242,13 +247,88 @@ export async function createRuntime(o: RuntimeOpts) {
     }
   }
 
+  // A run that did not finish leaves its journal, and its id resumes it.
+  function start(givenCode: string | undefined, timeoutMs: number, givenArgs?: Record<string, unknown>, ro: RunOpts = {}): Job {
+    const journal = ro.resume
+      ? Journal.resume(runsDir, ro.resume, { code: givenCode, args: givenArgs, rerun: ro.rerun })
+      : Journal.create(runsDir, givenCode ?? "", givenArgs ?? {});
+    const ac = new AbortController();
+    const ctx = newCtx(ac.signal, journal);
+    const logs: string[] = [];
+    active.set(ctx, ac);
+    const job: Job = { id: journal.id, at: Date.now(), ctx, ac, logs, end: execute(journal, ctx, ac, logs, timeoutMs) };
+    job.end = job.end.then((r) => (job.result = r));
+    return job;
+  }
+
+  async function run(code: string | undefined, timeoutMs: number, args?: Record<string, unknown>, ro: RunOpts = {}): Promise<RunResult> {
+    try {
+      return await start(code, timeoutMs, args, ro).end;
+    } catch (e: any) {
+      return { text: `--- error ---\n${e?.message ?? e}`, isError: true };
+    }
+  }
+
+  // Answers within waitMs. A script that needs longer goes on in the background and the answer is its id.
+  async function runOrDetach(code: string | undefined, timeoutMs: number, args: Record<string, unknown> | undefined, ro: RunOpts, waitMs: number): Promise<RunResult> {
+    let job: Job;
+    try {
+      job = start(code, timeoutMs, args, ro);
+    } catch (e: any) {
+      return { text: `--- error ---\n${e?.message ?? e}`, isError: true };
+    }
+    const r = await within(job, waitMs);
+    if (r) return r;
+    jobs.set(job.id, job);
+    // Kept on disk too, so a result nobody asked for yet survives the end of the session.
+    job.end.then((done) => spill(done.text, job.id));
+    return { text: `Running in the background as "${job.id}" (up to ${Math.round(timeoutMs / 1000)}s). Go on with other work; script_status({id: "${job.id}"}) gives its progress or result.`, isError: false };
+  }
+
+  async function within(job: Job, ms: number): Promise<RunResult | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), ms)));
+    try {
+      return await Promise.race([job.end, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function status(id?: string, opts: { waitMs?: number; cancel?: boolean } = {}): Promise<RunResult> {
+    if (!id) {
+      const here = [...jobs.values()].map((j) => `${j.id}  ${j.result ? (j.result.isError ? "failed" : "done") : `running for ${Math.round((Date.now() - j.at) / 1000)}s`}`);
+      const old = Journal.list(runsDir).filter((r) => !r.active && !jobs.has(r.id)).map((r) => `${r.id}  unfinished, can be resumed  ${r.cwd}`);
+      return { text: [...here, ...old].join("\n") || "(no background or unfinished scripts)", isError: false };
+    }
+    const job = jobs.get(id);
+    if (!job) {
+      const file = join(outDir, `${id}.txt`);
+      if (/^[a-f0-9]{8}$/.test(id) && existsSync(file)) return { text: readFileSync(file, "utf8"), isError: false };
+      const left = Journal.list(runsDir).find((r) => r.id === id);
+      if (left?.active) return { text: `"${id}" is running in another session`, isError: false };
+      return left
+        ? { text: `"${id}" stopped before finishing. run_script({resume: "${id}"}) continues it; ${left.done} finished calls will not be repeated.`, isError: false }
+        : { text: `unknown script id "${id}"`, isError: true };
+    }
+    if (opts.cancel && !job.result) {
+      job.ac.abort(new Error("cancelled by script_status"));
+      return job.end;
+    }
+    const r = job.result ?? (await within(job, opts.waitMs ?? 0));
+    if (r) return r;
+    const tail = job.logs.slice(-5).map((l) => (l.length > 300 ? `${l.slice(0, 300)}…` : l));
+    return {
+      text: [`"${id}" is running for ${Math.round((Date.now() - job.at) / 1000)}s; ${job.ctx.journal?.finished ?? 0} calls finished.`, ...(tail.length ? ["--- last logs ---", ...tail] : [])].join("\n"),
+      isError: false,
+    };
+  }
+
   // Runs a script body. On timeout or when the script returns, the run's signal aborts: pending
   // API calls reject, later ones throw, and every process it spawned is killed.
-  async function run(code: string, timeoutMs: number, args: Record<string, unknown> = {}): Promise<RunResult> {
-    const logs: string[] = [];
-    const ac = new AbortController();
-    const ctx = newCtx(ac.signal);
-    active.set(ctx, ac);
+  async function execute(journal: Journal, ctx: RunCtx, ac: AbortController, logs: string[], timeoutMs: number): Promise<RunResult> {
+    const { code, args } = journal.header;
+    let stopped = false;
     const t0 = performance.now();
     let result: unknown;
     let error: string | undefined;
@@ -282,6 +362,7 @@ export async function createRuntime(o: RuntimeOpts) {
         error = [String(e), ...frames].join("\n");
       } finally {
         clearTimeout(timer);
+        stopped = ac.signal.aborted;
         await new Promise((done) => setImmediate(done)); // rejections nobody handled are announced after a tick
         if (!error) {
           for (const what of ctx.pending.values()) {
@@ -296,6 +377,10 @@ export async function createRuntime(o: RuntimeOpts) {
     });
 
     const ms = Math.round(performance.now() - t0);
+    const kept = journal.finish(!error, stopped || ms > 5000);
+    const resume =
+      (journal.replayed ? `(resumed: ${journal.replayed} finished calls were not repeated)\n` : "") +
+      (kept ? `(to continue without repeating finished calls: run_script({resume: "${journal.id}"}), with code too if the script needs a fix)\n` : "");
     const did = ctx.effects.slice(-10).map((e) => `${e.label}${e.done ? "" : " (did not finish; it may have had effect)"}`);
     const notes =
       (error && did.length ? `--- already ran (do not repeat blindly) ---\n${did.join("\n")}\n` : "") +
@@ -316,7 +401,7 @@ export async function createRuntime(o: RuntimeOpts) {
       const where = [whole && "whole result in state.last: filter it in the next script, don't rerun", file && `full output in ${file}`].filter(Boolean).join("; ") || "return less";
       out = `${out.slice(0, maxOutput - tail)}\n…[${out.length - maxOutput} of ${out.length} chars cut; ${where}]…\n${out.slice(-tail)}`;
     }
-    return { text: `${out}(${ms}ms)`, isError: !!error };
+    return { text: `${out}${resume}(${ms}ms)`, isError: !!error };
   }
 
   // The client is closing the server: stop every run, so no process is left behind.
@@ -334,5 +419,5 @@ export async function createRuntime(o: RuntimeOpts) {
     else console.error(`code-mode: unhandled rejection: ${e}`);
   }
 
-  return { run, onUnhandled, stopAll, loadScripts, saveScript, helperDocs, maxOutput };
+  return { run, runOrDetach, status, onUnhandled, stopAll, loadScripts, saveScript, helperDocs, maxOutput };
 }

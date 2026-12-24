@@ -32,13 +32,15 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 
 ## Features
 
-- **Two tools.** `run_script` runs code or a saved script. `save_script` saves a reusable action.
+- **Three tools.** `run_script` runs code or a saved script, `script_status` follows the long ones, `save_script` saves a reusable action.
 - **MCP proxy.** Calls any other MCP server as `mcp.<server>.<tool>(args)`, over stdio or HTTP.
 - **Helpers and saved scripts.** Your own functions, loaded from a folder and listed for the model automatically.
 - **Layered config.** A global layer plus a per-project layer. Nothing company-specific lives in the code.
 - **Secrets out of files.** Use `${env:VAR}` and `${cmd:...}` in server env and headers.
 - **Runs anywhere.** `npx` with Node 20+, or a standalone binary with no runtime at all.
 - **Search.** `search("words")` ranks the tools of every server, your helpers and your scripts.
+- **Background.** A long script gives an id and the session goes on.
+- **Resume.** A script that was cut or failed continues without repeating the calls it finished.
 - **Says what went wrong.** Calls without `await`, lists that were cut and what already ran before a failure are reported.
 - **Never left running.** A script that times out or returns is cancelled, and every process it started is killed.
 
@@ -131,7 +133,8 @@ model ◀──── returned value only ──┘
 
 | Tool | Input | Does |
 | --- | --- | --- |
-| `run_script` | `{code}` or `{script, args}`, optional `timeout_ms` | Runs a JS body or a saved script |
+| `run_script` | `{code}`, `{script, args}` or `{resume}`, optional `timeout_ms`, `background`, `rerun_interrupted` | Runs a JS body or a saved script, or continues an unfinished one |
+| `script_status` | `{id?, wait_ms?, cancel?}` | Progress or result of a background script. Without id, lists them |
 | `save_script` | `{name, description, params?, code, scope?, overwrite?}` | Saves to `scripts/<name>.js` in the global or project layer |
 
 ## Script API
@@ -154,9 +157,22 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `help(keyword)` | Signatures of helpers and scripts |
 | `config` `args` `console.log` `sleep(ms)` `path` `require` | Utilities |
 
-`run_script` stops at `timeout_ms` (120 s by default). When a script times out or returns, pending calls reject, later calls throw, and its shell processes, including their children, are killed.
+`run_script` stops at `timeout_ms` (10 minutes by default, an hour at most). When a script times out or returns, pending calls reject, later calls throw, and its shell processes, including their children, are killed.
 
 Promises you forget to await are resolved in the arguments of these functions and in the returned value.
+
+### Background
+
+A script that takes more than a minute, or any with `background: true`, answers with an id and keeps running. `script_status({id})` gives its last logs, or its result when it ends; `cancel: true` stops it. MCP has no common way to wake the model when it ends, so it has to ask. Results are kept for a day. Closing the client stops its scripts, and the same id resumes them.
+
+### Resume
+
+When a script times out or fails after doing something, the answer ends with an id. `run_script({resume: id})` runs it again from the first line, but calls that already finished return their recorded result. Send `code` too to fix the script and keep its work. `resume: "last"` takes the newest one of this folder.
+
+- Recorded: `fs`, `grep`, `sh`, `fetch`, `mcp` and `vars`. Anything else (`require`, `state`, `Date.now()`) runs again. A call whose arguments change, for example because they hold the time, counts as a new call.
+- `state` is not restored if the server stopped.
+- A call that was cut halfway may have taken effect. Resume stops there and says so; `rerun_interrupted: true` runs it again.
+- Records hold the script and its results. They live in `~/.cache/code-mode/runs/`, readable only by you, are deleted when the run ends well and expire after a day. Over 50 MB a run is not recorded.
 
 ## Configuration
 
@@ -229,6 +245,7 @@ Working examples live in [`examples/`](examples/). Copy what you want into a lay
 code-mode-mcp --version
 code-mode-mcp scripts                            # list saved scripts
 code-mode-mcp run todos '{"limit":5}'            # run a saved script
+code-mode-mcp resume [id]                        # continue an unfinished script
 code-mode-mcp eval 'return (await fs.glob("**/*.ts")).length'
 ```
 

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
+import type { Journal } from "./journal.ts";
 
 // Every run_script call runs inside its own context. When the run ends or times out, the
 // signal aborts: API calls made after that throw, and every child process it started is killed.
@@ -9,9 +10,10 @@ export type RunCtx = {
   pending: Map<Promise<unknown>, string>; // API calls still running, by what they are
   effects: { label: string; done: boolean }[]; // calls that may have changed something
   warnings: Set<string>;
+  journal?: Journal; // finished calls, so a run that did not finish can be resumed
 };
 
-export const newCtx = (signal: AbortSignal): RunCtx => ({ signal, procs: new Set(), pending: new Map(), effects: [], warnings: new Set() });
+export const newCtx = (signal: AbortSignal, journal?: Journal): RunCtx => ({ signal, journal, procs: new Set(), pending: new Map(), effects: [], warnings: new Set() });
 
 export const runCtx = new AsyncLocalStorage<RunCtx>();
 

@@ -26,12 +26,17 @@ const rt = await createRuntime({ layers, home, project, config, mcp, toolDocs })
 process.on("unhandledRejection", rt.onUnhandled);
 
 const cli = process.argv[2];
-if (cli === "eval" || cli === "run" || cli === "scripts") {
+if (cli === "eval" || cli === "run" || cli === "scripts" || cli === "resume") {
   // code-mode-mcp eval '<js>' | code-mode-mcp run <script> ['{"json":"args"}'] | code-mode-mcp scripts
   let text: string;
   let failed = false;
   if (cli === "scripts") {
     text = [...rt.loadScripts().values()].map((s) => `${scriptSig(s)}\n    ${s.file}`).join("\n") || "(no saved scripts)";
+  } else if (cli === "resume") {
+    // code-mode-mcp resume [id]
+    const r = await rt.run(undefined, 3_600_000, undefined, { resume: process.argv[3] ?? "last" });
+    text = r.text;
+    failed = r.isError;
   } else {
     const body = cli === "run" ? `return await scripts.run(${JSON.stringify(process.argv[3])}, args);` : (process.argv[3] ?? "return 1");
     const r = await rt.run(body, cli === "run" ? 600_000 : 120_000, cli === "run" ? JSON.parse(process.argv[4] ?? "{}") : {});
@@ -58,6 +63,7 @@ Return just the fields or lines you need. Over ${rt.maxOutput} chars the output 
 API (all async: await every call): fs.read(p,{offset,limit}) fs.write fs.edit(p,old,new) fs.glob(pat) fs.exists; grep(re,{path,glob,filesOnly}) -> [{file,line,text}]; sh(cmd,{cwd,timeout}) -> {code,stdout,stderr}; mcp.<server>.<tool>(args) -> parsed JSON (don't re-parse); search("words") -> best matching tools of all servers, helpers and scripts, with signatures: use it before calling a tool you do not know; mcp.docs(server,"kw") -> signatures of one server; fetch; state.x = v (kept for later scripts of this session); vars.get(name) vars.set(name,value) (kept on disk, no secrets); scripts.run(name,args); config; args; console.log; sleep; path; require.
 MCP servers: ${MCP_LIST}.${rt.helperDocs.length ? `\nHelpers: ${rt.helperDocs.map(shortDoc).join("; ")}.` : ""}${startupScripts.length ? `\nSaved scripts (run_script({script,args})): ${startupScripts.map(shortDoc).join("; ")}.` : ""}
 Repeated action or user asks to save one -> save_script; keep specifics in args/config.
+Long scripts go on in the background after a minute (or at once with background: true) and you get an id for script_status. A script that failed or was cut may give a resume id: use it instead of starting over.
 Put long text or text with backticks in args, not inside the code.`;
 
 const INSTRUCTIONS = `run_script is the main tool for exploring and for multi-step work: put every step you can foresee in ONE script that returns only the answer, instead of one tool call per step. MCP servers reachable through it: ${servers.join(", ") || "(none)"}.`;
@@ -74,13 +80,32 @@ server.registerTool(
       code: z.string().optional().describe("Body of an async JS function. Use `return` for the result."),
       script: z.string().optional().describe("Name of a saved script to run instead of code"),
       args: z.record(z.string(), z.any()).optional().describe("Arguments for the saved script (also `args` inside code)"),
-      timeout_ms: z.number().int().positive().max(600_000).optional().describe("Default 120000. On timeout the script is cancelled and its processes killed."),
+      timeout_ms: z.number().int().positive().max(3_600_000).optional().describe("Default 600000. On timeout the script is cancelled and its processes killed."),
+      background: z.boolean().optional().describe("Answer at once with an id and keep running"),
+      resume: z.string().optional().describe("Id of an unfinished run, or \"last\". Finished calls return their recorded result. Add code only to replace the script."),
+      rerun_interrupted: z.boolean().optional().describe("With resume: run again calls that were cut halfway"),
     },
   },
-  async ({ code, script, args, timeout_ms }) => {
-    if (!code === !script) return { content: [{ type: "text", text: "pass exactly one of code or script" }], isError: true };
-    const body = script ? `return await scripts.run(${JSON.stringify(script)}, args);` : (code ?? "");
-    const { text, isError } = await rt.run(body, timeout_ms ?? 120_000, args ?? {});
+  async ({ code, script, args, timeout_ms, background, resume, rerun_interrupted }) => {
+    if (resume ? script : !code === !script) return { content: [{ type: "text", text: "pass exactly one of code or script, or resume (with code only to replace the script)" }], isError: true };
+    const body = script ? `return await scripts.run(${JSON.stringify(script)}, args);` : code;
+    const { text, isError } = await rt.runOrDetach(body, timeout_ms ?? 600_000, args, { resume, rerun: rerun_interrupted }, background ? 0 : 60_000);
+    return { content: [{ type: "text", text }], isError };
+  },
+);
+
+server.registerTool(
+  "script_status",
+  {
+    description: "Progress or result of a script running in the background, by id. Without id, lists background and unfinished scripts.",
+    inputSchema: {
+      id: z.string().optional(),
+      wait_ms: z.number().int().min(0).max(60_000).optional().describe("Wait up to this long for it to finish. Default 0"),
+      cancel: z.boolean().optional().describe("Stop it; it can be resumed later"),
+    },
+  },
+  async ({ id, wait_ms, cancel }) => {
+    const { text, isError } = await rt.status(id, { waitMs: wait_ms, cancel });
     return { content: [{ type: "text", text }], isError };
   },
 );
@@ -110,13 +135,13 @@ server.registerTool(
   },
 );
 
-// Closing the client ends its runs and their processes.
+// Closing the client ends its runs and their processes. What they finished is recorded, so they can be resumed.
 let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
   rt.stopAll();
-  process.exit(0);
+  setTimeout(() => process.exit(0), 100); // lets the runs write their last line
 };
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);

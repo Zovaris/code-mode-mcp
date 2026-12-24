@@ -1,7 +1,5 @@
 import { checkCancelled, runCtx } from "./context.ts";
-
-// read: no side effects. retry: has effects, but doing it twice is harmless. once: must not be repeated blindly.
-export type Effect = "read" | "retry" | "once";
+import type { Effect } from "./journal.ts";
 
 // Models forget to await: fs.write(p, fs.read(q)), { id: getId() }. Resolve promises wherever they are in plain data.
 const isPlain = (x: object) => Array.isArray(x) || [Object.prototype, null].includes(Object.getPrototypeOf(x));
@@ -56,7 +54,7 @@ export function callable<A extends unknown[], R>(name: string, fn: (...a: A) => 
           entry.done = true;
           return out;
         };
-        return await go();
+        return await (ctx?.journal ? ctx.journal.step(name, args, kind, go, ctx.signal) : go());
       } finally {
         // Here and not in p.finally(): a handler on p would hide that the script never awaited it.
         if (self.p) ctx?.pending.delete(self.p);
