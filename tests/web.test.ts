@@ -24,10 +24,10 @@ describe("page", () => {
   const page = new Page(html, "https://shop.test/a/");
   test("find gives the smallest elements with the text, across inline tags, never code", () => {
     const hits = page.find("razer");
-    expect(hits).toEqual([{ selector: "p:nth-of-type(2)", text: "Buy Razer mice today, and keyboards" }, { selector: expect.any(String), text: "Razer" }]);
+    expect([...hits]).toEqual([{ selector: "p:nth-of-type(2)", text: "Buy Razer mice today, and keyboards" }, { selector: expect.any(String), text: "Razer" }]);
     for (const h of hits) expect(page.all(h.selector)).toHaveLength(1);
     expect(page.find("razer", { within: "table" })).toHaveLength(1);
-    expect(page.find("logitech")).toEqual([]);
+    expect([...page.find("logitech")]).toEqual([]);
     expect(page.find(/mice (\w+)/, { around: 0 })[0]?.text).toBe("…mice today…");
   });
   test("all, text and markdown", () => {
@@ -79,4 +79,13 @@ test("custom headers do not follow a redirect to another site", async () => {
   const rt = await makeRuntime();
   await rt.run(`return web.api("${at("/away")}", { headers: { "x-api-key": "k", authorization: "Bearer b" } })`, 5000);
   expect(seen.at(-1)).toEqual({ key: null, auth: null });
+});
+
+test("page lists work with and without await", async () => {
+  const rt = await makeRuntime();
+  const run = async (code: string) => result((await rt.run(`const p = await web.page("${at("/")}"); ${code}`, 5000)).text);
+  expect(await run('return p.all("a").map((a) => a.text)')).toEqual(["keyboards"]);
+  expect(await run('return p.all("a").then((l) => l.slice(0, 1).map((a) => a.text))')).toEqual(["keyboards"]);
+  expect(await run('const l = await p.find("mice"); return { n: l.length, all: p.all("li").length, l: p.find("mice") }')).toMatchObject({ n: 1, all: 2, l: [{ text: expect.any(String) }] });
+  expect(await run('return p.all("li")')).toHaveLength(2);
 });

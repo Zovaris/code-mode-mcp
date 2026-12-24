@@ -125,6 +125,14 @@ export function decode(bytes: Uint8Array, type = ""): string {
 }
 
 // ---------- page ----------
+// The rest of the API is async, so models write both page.all(css).slice(3) and page.all(css).then(...).
+// A list that can also be awaited accepts the two.
+type Listed<T> = T[] & PromiseLike<T[]>;
+function listed<T>(items: T[]): Listed<T> {
+  const then: PromiseLike<T[]>["then"] = (ok, fail) => Promise.resolve([...items]).then(ok, fail);
+  return Object.defineProperty([...items], "then", { value: then, enumerable: false }) as Listed<T>;
+}
+
 export type Hit = { selector: string; text: string };
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const kids = (n: AnyNode): AnyNode[] => ("children" in n ? (n.children as AnyNode[]) : []);
@@ -214,7 +222,7 @@ export class Page {
   }
 
   // Where the page says it: the smallest elements that hold the text, even when it is split by inline tags.
-  find(what: string | RegExp, o: { within?: string; around?: number; limit?: number } = {}): Hit[] {
+  find(what: string | RegExp, o: { within?: string; around?: number; limit?: number } = {}): Listed<Hit> {
     known("page.find", o, ["within", "around", "limit"]);
     const re = what instanceof RegExp ? new RegExp(what.source, what.flags.replace(/[gy]/g, "")) : new RegExp(squash(String(what)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     const { limit = 10, around = 200 } = o;
@@ -235,20 +243,20 @@ export class Page {
     };
     for (const root of o.within ? this.#select(o.within) : [this.#doc]) visit(root as AnyNode);
     if (!hits.length && this.info.warning) warn(`${short(this.info.url)}: ${this.info.warning}`);
-    return hits;
+    return listed(hits);
   }
 
-  all(css: string, o: { limit?: number } = {}): (Hit & { attrs: Record<string, string> })[] {
+  all(css: string, o: { limit?: number } = {}): Listed<Hit & { attrs: Record<string, string> }> {
     known("page.all", o, ["limit"]);
     const found = this.#select(css);
     const limit = o.limit ?? 50;
     if (o.limit === undefined && found.length > limit) warn(`page.all returned the first ${limit} of ${found.length}; pass {limit} for more`);
     if (!found.length && this.info.warning) warn(`${short(this.info.url)}: ${this.info.warning}`);
-    return found.slice(0, limit).map((el) => ({
+    return listed(found.slice(0, limit).map((el) => ({
       selector: this.#selector(el),
       text: squash(words(el)).slice(0, 500),
       attrs: Object.fromEntries(Object.entries(el.attribs).map(([k, v]) => [k, k === "href" || k === "src" ? absolute(v, this.info.url) : v])),
-    }));
+    })));
   }
 
   text(o: { selector?: string; markdown?: boolean; max?: number } = {}): string {
