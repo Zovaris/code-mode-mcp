@@ -39,6 +39,7 @@ The model gets back only the top five. The idea is known as "Code Mode". This se
 - **Secrets out of files.** Use `${env:VAR}` and `${cmd:...}` in server env and headers.
 - **Runs anywhere.** `npx` with Node 20+, or a standalone binary with no runtime at all.
 - **Search.** `search("words")` ranks the tools of every server, your helpers and your scripts.
+- **Web.** Ask a page if it mentions something and get the selector, or try an API with shared headers.
 - **Background.** A long script gives an id and the session goes on.
 - **Resume.** A script that was cut or failed continues without repeating the calls it finished.
 - **Says what went wrong.** Calls without `await`, lists that were cut and what already ran before a failure are reported.
@@ -147,6 +148,11 @@ Every call is async, so `await` it. The working directory is the client's projec
 | `grep(regex, {path, glob, ignoreCase, filesOnly, limit})` | ripgrep (falls back to `grep -r`) → `[{file, line, text}]` |
 | `sh(cmd, {cwd, timeout, check})` | `bash -c` → `{code, stdout, stderr}` |
 | `search(words, {limit})` | Best matching tools of all servers, helpers and scripts, with signatures |
+| `web.page(url, {headers, timeout})` | A page, to look into with the next three |
+| `page.find(text or regex, {within, around, limit})` | Where it is mentioned → `[{selector, text}]`, empty if nowhere |
+| `page.all(css, {limit})` | Elements → `[{selector, text, attrs}]` |
+| `page.text({selector, markdown, max})` | Readable text |
+| `web.api(url, {method, headers, query, json, body, timeout, expect})` | Tries an API → `{ok, status, ms, url, headers, body}` |
 | `fetch(url, init)` | Plain HTTP. No event streams |
 | `state` | Object kept between scripts of the same session, in memory |
 | `vars.get(name, fallback)` `vars.set(name, value, {scope})` `vars.all()` | Values shared by scripts, kept on disk in `vars.json` |
@@ -161,6 +167,24 @@ Every call is async, so `await` it. The working directory is the client's projec
 
 Promises you forget to await are resolved in the arguments of these functions and in the returned value.
 
+### Web
+
+```js
+const page = await web.page("https://en.wikipedia.org/wiki/Razer_Inc.");
+const hits = page.find("Razer", { within: "main", limit: 3 });
+return hits.length ? hits : false;
+```
+
+```js
+await vars.set("tenant", "acme"); // once; every script can use it
+return web.api("https://api.example.com/v1/me", {
+  headers: { "x-tenant": "${var:tenant}", "x-api-key": "${env:EXAMPLE_KEY}" },
+  expect: 200, // or a list, or (r) => r.body.id ? true : "no id"
+});
+```
+
+`${var:NAME}` comes from `vars`, `${env:NAME}` and `${cmd:...}` are for secrets: their values are replaced by `[secret]` in everything the model gets. Headers are not sent on when a redirect goes to another site. JavaScript in pages is not run; when a page looks empty because of that, the answer says so. Bodies are cut at 5 MB.
+
 ### Background
 
 A script that takes more than a minute, or any with `background: true`, answers with an id and keeps running. `script_status({id})` gives its last logs, or its result when it ends; `cancel: true` stops it. MCP has no common way to wake the model when it ends, so it has to ask. Results are kept for a day. Closing the client stops its scripts, and the same id resumes them.
@@ -169,7 +193,7 @@ A script that takes more than a minute, or any with `background: true`, answers 
 
 When a script times out or fails after doing something, the answer ends with an id. `run_script({resume: id})` runs it again from the first line, but calls that already finished return their recorded result. Send `code` too to fix the script and keep its work. `resume: "last"` takes the newest one of this folder.
 
-- Recorded: `fs`, `grep`, `sh`, `fetch`, `mcp` and `vars`. Anything else (`require`, `state`, `Date.now()`) runs again. A call whose arguments change, for example because they hold the time, counts as a new call.
+- Recorded: `fs`, `grep`, `sh`, `fetch`, `web`, `mcp` and `vars`. Anything else (`require`, `state`, `Date.now()`) runs again. A call whose arguments change, for example because they hold the time, counts as a new call.
 - `state` is not restored if the server stopped.
 - A call that was cut halfway may have taken effect. Resume stops there and says so; `rerun_interrupted: true` runs it again.
 - Records hold the script and its results. They live in `~/.cache/code-mode/runs/`, readable only by you, are deleted when the run ends well and expire after a day. Over 50 MB a run is not recorded.
@@ -210,7 +234,7 @@ The model sees one line about each server: `description` in its entry, or the th
 ```js
 // lib/code-host.js
 export const docs = { myPRs: "myPRs({state?}) -> [{repo, number, title, url}] // my PRs" };
-export default ({ mcp, sh, fs, grep, fetch, vars, config }) => ({
+export default ({ mcp, sh, fs, grep, fetch, web, vars, config }) => ({
   myPRs: async ({ state = "open" } = {}) => { /* reads config.codeHost */ },
 });
 ```

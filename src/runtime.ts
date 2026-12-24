@@ -14,6 +14,7 @@ import { fetch, fs, grep, sh, sleep } from "./local.ts";
 import { NOTHING } from "./mcp.ts";
 import { type Doc, rank } from "./search.ts";
 import { createVars } from "./vars.ts";
+import { createWeb, redact } from "./web.ts";
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
@@ -125,6 +126,7 @@ export async function createRuntime(o: RuntimeOpts) {
     return o.project ?? join(git ? pathMod.dirname(git) : process.cwd(), ".code-mode");
   }
   const vars = createVars(o.layers, layerDir);
+  const web = createWeb(vars.all);
 
   function saveScript(s: SaveInput): string {
     if (!NAME_RE.test(s.name)) throw new Error(`invalid name "${s.name}": letters, digits, - and _`);
@@ -156,7 +158,7 @@ export async function createRuntime(o: RuntimeOpts) {
         const mod = await import(pathToFileURL(join(lib, f)).href);
         const made =
           typeof mod.default === "function"
-            ? await mod.default({ fs, sh, grep, fetch, mcp: o.mcp, vars, path: pathMod, config: o.config })
+            ? await mod.default({ fs, sh, grep, fetch, web, mcp: o.mcp, vars, path: pathMod, config: o.config })
             : mod.default;
         for (const [k, v] of Object.entries(made ?? {})) {
           helpers[k] = v;
@@ -200,7 +202,7 @@ export async function createRuntime(o: RuntimeOpts) {
     const console = { log, info: log, warn: log, error: log, debug: log };
     const api: Record<string, unknown> = {
       ...helpers,
-      fs, sh, grep, sleep, fetch, console, vars, state, search,
+      fs, sh, grep, sleep, fetch, web, console, vars, state, search,
       mcp: o.mcp,
       // Not in the docs: models trained on other code modes write tools.search and tools.<server>.<tool>.
       tools: new Proxy({}, { get: (_t, k) => (k === "search" ? search : o.mcp[k]) }),
@@ -319,7 +321,7 @@ export async function createRuntime(o: RuntimeOpts) {
     if (r) return r;
     const tail = job.logs.slice(-5).map((l) => (l.length > 300 ? `${l.slice(0, 300)}…` : l));
     return {
-      text: [`"${id}" is running for ${Math.round((Date.now() - job.at) / 1000)}s; ${job.ctx.journal?.finished ?? 0} calls finished.`, ...(tail.length ? ["--- last logs ---", ...tail] : [])].join("\n"),
+      text: redact([`"${id}" is running for ${Math.round((Date.now() - job.at) / 1000)}s; ${job.ctx.journal?.finished ?? 0} calls finished.`, ...(tail.length ? ["--- last logs ---", ...tail] : [])].join("\n")),
       isError: false,
     };
   }
@@ -385,10 +387,10 @@ export async function createRuntime(o: RuntimeOpts) {
     const notes =
       (error && did.length ? `--- already ran (do not repeat blindly) ---\n${did.join("\n")}\n` : "") +
       (ctx.warnings.size ? `--- warnings ---\n${[...ctx.warnings].slice(0, 10).join("\n")}\n` : "");
-    const render = (show: (v: unknown) => string) =>
+    const render = (show: (v: unknown) => string) => redact(
       (logs.length ? `--- logs ---\n${logs.join("\n")}\n` : "") +
       (error ? `--- error ---\n${error}\n` : `--- result ---\n${result === undefined ? "(undefined)" : show(result)}\n`) +
-      notes;
+      notes);
     let out = render((v) => fmt(v));
     if (out.length > maxOutput) {
       // Indented in the file: one-line JSON is useless to grep or read by lines.
